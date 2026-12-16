@@ -696,3 +696,16 @@ pre {
     animation: none !important;
   }
 }
+dialog label.check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 17px 0;
+  cursor: pointer;
+}
+dialog label.check input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--purple);
+}

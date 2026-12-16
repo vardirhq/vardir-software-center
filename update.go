@@ -17,12 +17,14 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
+
+	"github.com/vardirhq/vardir-software-center/internal/release"
 )
 
 // Set at build time by tools/package.py: -ldflags "-X main.version=1.2.3".
@@ -36,34 +38,12 @@ const (
 
 var releaseAPI = "https://api.github.com/repos/" + selfRepo + "/releases/latest"
 
-var semver = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$`)
-
-// newer reports whether release version a is newer than b. Unparseable versions are never newer.
-func newer(a, b string) bool {
-	x, y := semver.FindStringSubmatch(a), semver.FindStringSubmatch(b)
-	if x == nil || y == nil {
-		return false
-	}
-	for i := 1; i <= 3; i++ {
-		p, _ := strconv.Atoi(x[i])
-		q, _ := strconv.Atoi(y[i])
-		if p != q {
-			return p > q
-		}
-	}
-	// 1.2.0 is newer than 1.2.0-rc.1; prerelease ordering is otherwise lexical.
-	if x[4] == "" || y[4] == "" {
-		return x[4] == "" && y[4] != ""
-	}
-	return x[4] > y[4]
-}
-
 // Release is the newest published release of the center for this system.
 type Release struct {
 	Current, Version, URL, Notes string
 	Available                    bool
 	Size                         int64
-	asset, archive, sums         string
+	asset, archive, sums, sig    string
 }
 
 // assetName is the archive tools/package.py produces for this OS and CPU.
@@ -81,8 +61,8 @@ func assetName(goos, goarch string) string {
 	return binaryName + "-" + platform + "-" + label + ext
 }
 
-// Release assets redirect from github.com to a GitHub storage host. The archive is
-// checked against SHA256SUMS, so only HTTPS is required here.
+// Release assets redirect from github.com to a GitHub storage host. SHA256SUMS is
+// signed and the archive is checked against it, so only HTTPS is required here.
 func httpsURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" {
@@ -146,7 +126,7 @@ func checkSelf() (*Release, error) {
 			Size int64  `json:"size"`
 		} `json:"assets"`
 	}
-	if err := json.Unmarshal(body.Bytes(), &data); err != nil || !semver.MatchString(data.Tag) || data.Draft {
+	if err := json.Unmarshal(body.Bytes(), &data); err != nil || !release.Valid(data.Tag) || data.Draft {
 		return nil, errors.New("invalid release response from GitHub")
 	}
 	r := &Release{Current: version, Version: strings.TrimPrefix(data.Tag, "v"), URL: data.URL, asset: assetName(runtime.GOOS, runtime.GOARCH)}
@@ -160,10 +140,15 @@ func checkSelf() (*Release, error) {
 			r.archive, r.Size = a.URL, a.Size
 		case "SHA256SUMS":
 			r.sums = a.URL
+		case "SHA256SUMS.sig":
+			r.sig = a.URL
 		}
 	}
+	if len(release.PublicKeys) == 0 {
+		return nil, errors.New("this build cannot verify updates. Download the latest release from GitHub instead")
+	}
 	// A release published before CI attaches its packages is offered once they are uploaded.
-	r.Available = newer(r.Version, version) && r.archive != "" && r.sums != ""
+	r.Available = release.Newer(r.Version, version) && r.archive != "" && r.sums != "" && r.sig != ""
 	return r, nil
 }
 
@@ -186,10 +171,12 @@ func target() (string, bool, error) {
 	return exe, false, nil
 }
 
-// cleanupUpdate removes what a previous update left behind (Windows cannot delete a running executable).
+// cleanupUpdate removes the copy an earlier update replaced. Windows cannot
+// delete a running executable, and a trial start keeps it for rollback.
 func cleanupUpdate() {
 	if path, _, err := target(); err == nil {
 		os.RemoveAll(path + ".old")
+		os.RemoveAll(path + ".failed")
 	}
 }
 
@@ -204,17 +191,24 @@ func checksum(sums []byte, name string) (string, error) {
 	return "", fmt.Errorf("SHA256SUMS does not list %s", name)
 }
 
-// applySelf downloads and verifies the release, then swaps it in for path.
+// applySelf downloads, verifies and test-runs the release, then swaps it in for
+// path. The replaced copy stays at path.old when keep is set, for rollback.
 // The running process keeps using its own copy until it restarts.
-func applySelf(r *Release, path string, bundle bool, log func(string)) error {
+func applySelf(r *Release, path string, bundle, keep bool, log func(string)) error {
 	if !r.Available {
 		return errors.New("no update available")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
-	var sums bytes.Buffer
+	var sums, sig bytes.Buffer
 	if _, err := get(ctx, r.sums, 64<<10, &sums); err != nil {
 		return err
+	}
+	if _, err := get(ctx, r.sig, 4<<10, &sig); err != nil {
+		return err
+	}
+	if err := release.Verify(sums.Bytes(), sig.Bytes()); err != nil {
+		return fmt.Errorf("%w. Nothing was replaced", err)
 	}
 	want, err := checksum(sums.Bytes(), r.asset)
 	if err != nil {
@@ -248,7 +242,7 @@ func applySelf(r *Release, path string, bundle bool, log func(string)) error {
 	case bundle:
 		var z *zip.Reader
 		if z, err = zip.NewReader(file, n); err == nil {
-			err = extract(z, bundleName+"/", next)
+			err = extract(only(z.File, bundleName+"/"), bundleName+"/", next)
 		}
 		if err == nil {
 			err = bundlePermissions(next)
@@ -270,21 +264,91 @@ func applySelf(r *Release, path string, bundle bool, log func(string)) error {
 	if err = executable(check); err != nil {
 		return err
 	}
-	log("Replacing Software Center")
-	old := path + ".old"
-	if err = os.RemoveAll(old); err != nil {
+	if err = runsAs(check, r.Version); err != nil {
 		return err
 	}
-	if err = os.Rename(path, old); err != nil {
-		return fmt.Errorf("cannot replace %s: %w", path, err)
+	log("Replacing Software Center")
+	if err = swap(next, path); err != nil {
+		return err
 	}
-	if err = os.Rename(next, path); err != nil {
-		return errors.Join(err, os.Rename(old, path))
-	}
-	if runtime.GOOS != "windows" {
-		os.RemoveAll(old)
+	if !keep && runtime.GOOS != "windows" {
+		os.RemoveAll(path + ".old")
 	}
 	return nil
+}
+
+// runsAs starts the downloaded executable with -version before anything is replaced.
+var runsAs = func(path, want string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, path, "-version").Output()
+	if got := strings.TrimSpace(string(out)); err != nil || got != want {
+		return fmt.Errorf("the downloaded Software Center does not run on this system (reported %q, %v). Nothing was replaced", got, err)
+	}
+	return nil
+}
+
+// swap moves next into place and the current copy to path.old.
+func swap(next, path string) error {
+	old := path + ".old"
+	if err := os.RemoveAll(old); err != nil {
+		return err
+	}
+	if err := os.Rename(path, old); err != nil {
+		return fmt.Errorf("cannot replace %s: %w", path, err)
+	}
+	if err := os.Rename(next, path); err != nil {
+		return errors.Join(err, os.Rename(old, path))
+	}
+	return nil
+}
+
+// rollback puts path.old back in place of a version that failed to start.
+func rollback(path string) error {
+	old, failed := path+".old", path+".failed"
+	if _, err := os.Lstat(old); err != nil {
+		return fmt.Errorf("no previous version to restore: %w", err)
+	}
+	if err := os.RemoveAll(failed); err != nil {
+		return err
+	}
+	if err := os.Rename(path, failed); err != nil {
+		return err
+	}
+	if err := os.Rename(old, path); err != nil {
+		return errors.Join(err, os.Rename(failed, path))
+	}
+	os.RemoveAll(failed) // can fail on Windows until the process has exited; cleanupUpdate retries
+	return nil
+}
+
+// sessionURL is what a running center writes to its .session file once it serves.
+var sessionURL = regexp.MustCompile(`^http://localhost:[0-9]{1,5}/#[a-f0-9]{64}$`)
+
+// handOff starts exe and waits until it is serving, or stops it and reports why.
+func handOff(exe, session string, env []string, wait time.Duration) error {
+	cmd := exec.Command(exe, os.Args[1:]...)
+	cmd.Env, cmd.Stdout, cmd.Stderr = env, os.Stdout, os.Stderr
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	deadline := time.After(wait)
+	for {
+		select {
+		case err := <-exited:
+			return fmt.Errorf("it exited during startup (%v)", err)
+		case <-deadline:
+			cmd.Process.Kill()
+			<-exited
+			return fmt.Errorf("it did not start within %s", wait)
+		case <-time.After(100 * time.Millisecond):
+			if data, err := os.ReadFile(session); err == nil && sessionURL.Match(data) {
+				return nil
+			}
+		}
+	}
 }
 
 func executable(path string) error {
@@ -349,6 +413,17 @@ func unzipBinary(file *os.File, size int64, name, dest string) error {
 	return writeBinary(f, dest)
 }
 
+// only keeps the entries under prefix; the package also has a README and licenses beside the bundle.
+func only(files []*zip.File, prefix string) []*zip.File {
+	var kept []*zip.File
+	for _, f := range files {
+		if strings.HasPrefix(f.Name, prefix) {
+			kept = append(kept, f)
+		}
+	}
+	return kept
+}
+
 // extract creates private files; an app bundle needs ordinary permissions.
 func bundlePermissions(dir string) error {
 	return filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
@@ -389,7 +464,7 @@ func updateCommand(root string) error {
 	if err != nil {
 		return err
 	}
-	if err = applySelf(r, path, bundle, func(s string) { fmt.Println(s) }); err != nil {
+	if err = applySelf(r, path, bundle, false, func(s string) { fmt.Println(s) }); err != nil {
 		return err
 	}
 	fmt.Printf("Updated Vardir Software Center %s → %s.\n", version, r.Version)

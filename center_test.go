@@ -106,7 +106,7 @@ func TestUnsafeArchives(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err = extract(z, "app/", filepath.Join(t.TempDir(), "src")); err == nil {
+		if err = extract(z.File, "app/", filepath.Join(t.TempDir(), "src")); err == nil {
 			t.Fatal(name)
 		}
 	}

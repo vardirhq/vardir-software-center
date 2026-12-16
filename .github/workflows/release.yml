@@ -4,6 +4,8 @@ name: Release
 #   the API): the packages are added to it and its title and notes are kept
 # - push a tag (git tag v1.2.3 && git push origin v1.2.3): a release is created
 # - run this workflow from the Actions tab with a version number
+#
+# Required secret: UPDATE_SIGNING_KEY (see README → Releases).
 on:
   release:
     types: [published]
@@ -28,10 +30,18 @@ jobs:
       tag: ${{ steps.plan.outputs.tag }}
       prerelease: ${{ steps.plan.outputs.prerelease }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # to check that the commit is on main
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT: ${{ inputs.version || github.ref_name }}
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
           version="${INPUT#v}"
           if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
@@ -42,15 +52,44 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == push ]] && gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "::notice::Release v$version exists. Its release event attaches the packages."
             echo "build=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_SHA is not on main. Release from a commit that has been merged."
+            exit 1
+          fi
+          if ! go run ./tools/release keycheck; then
+            echo "::error::Set up the update signing key before releasing. See README → Releases."
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --jq '.[] | select(.draft | not) | .tag_name' \
+            | go run ./tools/release check "$version"
+          echo "build=true" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
           echo "prerelease=$([[ "$version" == *-* ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-  release:
+
+  test:
     needs: plan
     if: needs.plan.outputs.build == 'true'
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - run: go vet ./...
+      - run: go test -race ./...
+        if: runner.os != 'Windows'
+      - run: go test ./...
+        if: runner.os == 'Windows'
+
+  publish:
+    needs: [plan, test]
     runs-on: ubuntu-latest
     permissions:
       contents: write # create the tag and release, upload packages
@@ -65,13 +104,16 @@ jobs:
         with:
           go-version: stable
           cache: false
-      - run: go vet ./... && go test -race ./...
       - run: node --check ui/app.js
       - run: python3 tools/package.py
       - name: Check stamped version
         run: |
           tar -xzf dist/vardir-software-center-linux-x64.tar.gz -C "$RUNNER_TEMP" vardir-software-center
           test "$("$RUNNER_TEMP/vardir-software-center" -version)" = "$VERSION"
+      - name: Sign SHA256SUMS
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: go run ./tools/release sign dist/SHA256SUMS
       - uses: actions/attest-build-provenance@v2
         with:
           subject-path: dist/*
@@ -80,7 +122,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ needs.plan.outputs.prerelease }}
         run: |
-          assets=(dist/*.tar.gz dist/*.zip dist/SHA256SUMS)
+          assets=(dist/*.tar.gz dist/*.zip dist/SHA256SUMS dist/SHA256SUMS.sig)
           if [[ "$GITHUB_EVENT_NAME" == release ]]; then
             gh release upload "$TAG" "${assets[@]}" --clobber
             exit 0
