@@ -12,7 +12,12 @@ Download the archive for your OS and CPU from the [latest release](https://githu
 - **macOS** — open Vardir Software Center.app. The Go executable is in Contents/MacOS.
 - **Windows** — open vardir-software-center.exe.
 
-Releases are signed and notarized for macOS, and signed for Windows, once the publisher certificates are configured (see [Releases](#releases)). Until then they are unsigned, and OS security settings may block them on first launch. You can build the center locally from reviewed source. Only Linux x64 was exercised during development. Individual applications have their own platform and library requirements.
+The builds are not signed with an Apple or Microsoft publisher certificate. This is a free, open-source app for installing other free, open-source apps, and those certificates cost money every year. So macOS and Windows warn about it the first time you open it:
+
+- **macOS** — the first open is blocked. Open System Settings → Privacy & Security, select **Open Anyway** next to Vardir Software Center, and confirm.
+- **Windows** — SmartScreen shows "Windows protected your PC". Select **More info**, then **Run anyway**.
+
+This happens once. Updates the center installs itself do not trigger it again. You can build the center locally from reviewed source. Only Linux x64 was exercised during development. Individual applications have their own platform and library requirements.
 
 Run the center as your ordinary user. Relaunching it reopens the running session. Closing the browser tab leaves the local process running for web apps and builds. Use the gear menu → **Quit Software Center** to stop it. The session URL gives access to local management actions. Keep it private.
 
@@ -69,7 +74,7 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" .
 python3 tools/package.py
 ```
 
-The packaging script runs on Linux or macOS and creates six archives and SHA256SUMS in `dist/`. `build` and `archive` run its two halves, so executables can be signed in between. Set `VERSION=1.2.3` to stamp a release version into the executables and macOS bundle. The GitHub Actions build tests on Linux, macOS and Windows and uploads the packages as an artifact. The test suite uses simulated GitHub responses and temporary directories. It covers access checks, archive validation, stale requests, updating, recovery, removal and locking.
+The packaging script runs on Linux or macOS and creates six archives and SHA256SUMS in `dist/`. Set `VERSION=1.2.3` to stamp a release version into the executables and macOS bundle. The GitHub Actions build tests on Linux, macOS and Windows and uploads the packages as an artifact. The test suite uses simulated GitHub responses and temporary directories. It covers access checks, archive validation, stale requests, updating, recovery, removal and locking.
 
 Linux x64 live checks covered installing Kyst, Lytt, RE:CODE, Tunga and Skald, opening the local Kyst site, executing CLI help/version, checking updates, replacing a simulated older Kyst receipt and removing managed copies. The other recipes need individual target-system validation.
 
@@ -100,18 +105,3 @@ git add internal/release/key.go && git commit -m "Add update signing key"
 `keygen` writes the public key to `internal/release/key.go` and the private key to the file. Merge the commit before the first release. Move the private key into a password manager or similar, then delete the file (it is ignored by Git). If the secret is lost without a backup, a new key has to be released that existing copies do not trust, and their users must download that update by hand.
 
 To replace the key, run the same steps with `ROTATE=1 go run ./tools/release keygen`. That adds the new public key next to the old one. Release at least one version that lists both before removing the old one.
-
-### Platform signing (optional)
-
-Without these secrets the workflow publishes unsigned macOS and Windows builds and notes it in the run summary.
-
-| Secret | Content |
-| --- | --- |
-| `MACOS_CERTIFICATE` | Base64 of a *Developer ID Application* certificate exported as .p12 (Apple Developer Program) |
-| `MACOS_CERTIFICATE_PASSWORD` | Password of that .p12 |
-| `APPLE_API_KEY` | Base64 of an App Store Connect API key (.p8) for notarization |
-| `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` | That key's ID and issuer ID |
-| `WINDOWS_CERTIFICATE` | Base64 of an Authenticode code-signing certificate (.pfx) |
-| `WINDOWS_CERTIFICATE_PASSWORD` | Password of that .pfx |
-
-Store a file with `base64 < file | gh secret set NAME --repo vardirhq/vardir-software-center`. macOS builds are signed with the hardened runtime, notarized and stapled on a macOS runner. Windows executables are signed with osslsigncode and timestamped. Most Windows certificates issued since 2023 are kept on a hardware token or a cloud service and cannot be exported as .pfx. Those need a different signing step, such as Azure Trusted Signing.

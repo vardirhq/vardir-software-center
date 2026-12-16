@@ -4,8 +4,8 @@
     python3 tools/package.py build     build into dist/stage/<platform>-<cpu>/
     python3 tools/package.py archive   archive dist/stage and write SHA256SUMS
 
-The release workflow signs the staged macOS and Windows executables between
-the two steps. Set VERSION (for example 1.2.3) to stamp a release build.
+Run the steps separately to change the staged files, such as signing the
+executables, before they are archived. Set VERSION (for example 1.2.3) to stamp a release build.
 Without it the executables report "dev" and do not update themselves.
 """
 from pathlib import Path
