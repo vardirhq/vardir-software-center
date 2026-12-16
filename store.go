@@ -1,0 +1,153 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+type Store string
+type Receipt struct {
+	ID, SHA, Date string
+	Size          int64
+}
+
+func (s Store) path(id string) string { return filepath.Join(string(s), id) }
+func (s Store) entry(a App) string    { return filepath.Join(s.path(a.ID), "app", a.entry()) }
+
+func readReceipt(dir, id string) (*Receipt, error) {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("unexpected installation path %s", dir)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "receipt.json"))
+	var r Receipt
+	if err != nil || json.Unmarshal(data, &r) != nil || r.ID != id || !commit.MatchString(r.SHA) {
+		return nil, fmt.Errorf("unrecognized installation at %s. Nothing was replaced", dir)
+	}
+	return &r, nil
+}
+
+func (s Store) installed(id string) (*Receipt, error) {
+	r, err := readReceipt(s.path(id), id)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return r, err
+}
+
+// A crash between the two renames leaves the previous version in .previous-ID.
+func (s Store) recover(id string) error {
+	old := s.path(".previous-" + id)
+	if _, err := readReceipt(old, id); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	r, err := s.installed(id)
+	if err != nil {
+		return err
+	}
+	if r == nil {
+		return os.Rename(old, s.path(id))
+	}
+	return os.RemoveAll(old)
+}
+func (s Store) publish(a App, sha, stage string) error {
+	info, err := os.Lstat(filepath.Join(stage, "app", a.entry()))
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return fmt.Errorf("build did not produce %s", a.entry())
+	}
+	r := Receipt{ID: a.ID, SHA: sha, Date: time.Now().UTC().Format(time.RFC3339)}
+	err = filepath.WalkDir(stage, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type().IsRegular() {
+			info, e := d.Info()
+			if e != nil {
+				return e
+			}
+			r.Size += info.Size()
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	data, _ := json.Marshal(r)
+	if err = os.WriteFile(filepath.Join(stage, "receipt.json"), data, 0600); err != nil {
+		return err
+	}
+	if err = s.recover(a.ID); err != nil {
+		return err
+	}
+	current, err := s.installed(a.ID)
+	if err != nil {
+		return err
+	}
+	dir, old := s.path(a.ID), s.path(".previous-"+a.ID)
+	if current != nil {
+		if err = os.Rename(dir, old); err != nil {
+			return fmt.Errorf("close %s and try again: %w", a.Name, err)
+		}
+	}
+	if err = os.Rename(stage, dir); err != nil {
+		if current != nil {
+			return errors.Join(err, os.Rename(old, dir))
+		}
+		return err
+	}
+	if current != nil {
+		_ = os.RemoveAll(old)
+	}
+	return nil
+}
+func (s Store) install(a App, sha string, log func(string)) error {
+	work, err := os.MkdirTemp(string(s), ".build-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(work)
+	log("Downloading " + a.Name + " at " + sha[:8])
+	if err = fetch(a, sha, work, log); err != nil {
+		return err
+	}
+	stage := filepath.Join(work, "ready")
+	if err = os.Mkdir(stage, 0700); err != nil {
+		return err
+	}
+	if err = a.build(filepath.Join(work, "src"), filepath.Join(stage, "app"), log); err != nil {
+		return err
+	}
+	log("Checking output and saving installation")
+	return s.publish(a, sha, stage)
+}
+func (s Store) remove(id, sha string) error {
+	r, err := s.installed(id)
+	if err != nil {
+		return err
+	}
+	if r == nil || r.SHA != sha {
+		return fmt.Errorf("installation changed. Refresh and try again")
+	}
+	if err = s.recover(id); err != nil {
+		return err
+	}
+	trash, err := os.MkdirTemp(string(s), ".remove-")
+	if err != nil {
+		return err
+	}
+	if err = os.Rename(s.path(id), filepath.Join(trash, "app")); err != nil {
+		os.Remove(trash)
+		return err
+	}
+	return os.RemoveAll(trash)
+}
