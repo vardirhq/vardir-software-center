@@ -6,7 +6,7 @@ Browse 50 Vardir projects and manage supported software in your own user account
 
 ## Run a portable build
 
-Choose the archive for your OS and CPU. Use x64 for Intel or AMD, and arm64 for Apple Silicon or Windows/Linux on ARM. Verify the download against SHA256SUMS and extract the archive.
+Download the archive for your OS and CPU from the [latest release](https://github.com/vardirhq/vardir-software-center/releases/latest). Use x64 for Intel or AMD, and arm64 for Apple Silicon or Windows/Linux on ARM. Verify the download against SHA256SUMS and extract the archive.
 
 - **Linux** — run `./vardir-software-center`. The executable is built with CGO disabled for distributions using either glibc or musl. A current kernel, CA certificates, a browser and normally `xdg-open` are needed. Use `-no-open` to print the private URL on a minimal system.
 - **macOS** — open Vardir Software Center.app. The Go executable is in Contents/MacOS.
@@ -15,6 +15,14 @@ Choose the archive for your OS and CPU. Use x64 for Intel or AMD, and arm64 for 
 These are development builds without a publisher signature or Apple notarization. OS security settings may block them. You can build the center locally from reviewed source. Only Linux x64 was exercised during development. Individual applications have their own platform and library requirements.
 
 Run the center as your ordinary user. Relaunching it reopens the running session. Closing the browser tab leaves the local process running for web apps and builds. Use the gear menu → **Quit Software Center** to stop it. The session URL gives access to local management actions. Keep it private.
+
+## Update the center
+
+Open the gear menu → **Check for updates**. Checking for app updates on the **Updates** tab also checks for a new center release. If a newer release exists, the center downloads the archive for your system, verifies it against the release's SHA256SUMS, replaces its own executable (or the whole app bundle on macOS) and restarts. The open tab reconnects on its own. Installed apps and your library are not changed.
+
+From a terminal, quit the center and run `vardir-software-center -update`. `-version` prints the running version.
+
+The update replaces the copy you launched, so its folder must be writable by your account. Builds made from source report version `dev` and do not update themselves. Prereleases are not offered as updates. Each release also carries GitHub build provenance, which you can check with `gh attestation verify <archive> --repo vardirhq/vardir-software-center`.
 
 ## Manage apps
 
@@ -57,10 +65,19 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" .
 python3 tools/package.py
 ```
 
-The packaging script runs on Linux or macOS and creates six archives and SHA256SUMS in `dist/`. The GitHub Actions build also uploads these files as an artifact. The test suite uses simulated GitHub responses and temporary directories. It covers access checks, archive validation, stale requests, updating, recovery, removal and locking.
+The packaging script runs on Linux or macOS and creates six archives and SHA256SUMS in `dist/`. Set `VERSION=1.2.3` to stamp a release version into the executables and macOS bundle. The GitHub Actions build also uploads these files as an artifact. The test suite uses simulated GitHub responses and temporary directories. It covers access checks, archive validation, stale requests, updating, recovery, removal and locking.
 
 Linux x64 live checks covered installing Kyst, Lytt, RE:CODE, Tunga and Skald, opening the local Kyst site, executing CLI help/version, checking updates, replacing a simulated older Kyst receipt and removing managed copies. The other recipes need individual target-system validation.
 
 ## Design and assets
 
 The palette, Vardir mark and project mockups come from [Vardir](https://github.com/vardirhq/vardir/tree/649d2fd) and are used here for the Vardir catalog. The website project illustrations are marked **Mockup**. Kyst was captured from a running local install in snapshot mode. Other project previews come from the corresponding repositories' documentation, application artwork or store listings. The MLDC preview uses simulation mode. Previews may differ from the current source revision. Space Grotesk and Space Mono are embedded as Latin WOFF2 subsets with their license files in `ui/`.
+
+## Releases
+
+The Release workflow tests, packages and publishes a GitHub release with the six archives, SHA256SUMS, generated notes and build provenance. Start it either way:
+
+- push a version tag: `git tag v1.2.3 && git push origin v1.2.3`
+- or run **Actions → Release → Run workflow** with a version such as `1.2.3`. The workflow creates the tag at the selected commit.
+
+Versions follow `MAJOR.MINOR.PATCH`. A suffix such as `1.2.3-rc.1` publishes a prerelease, which the built-in updater ignores.
