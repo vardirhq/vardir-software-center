@@ -1,0 +1,212 @@
+package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestCatalog(t *testing.T) {
+	ids := map[string]bool{}
+	for _, a := range catalog {
+		if ids[a.ID] || !regexp.MustCompile("^[a-zA-Z0-9-]+$").MatchString(a.ID) {
+			t.Fatal(a.ID)
+		}
+		ids[a.ID] = true
+		if a.Kind == "Project" {
+			if a.supported() {
+				t.Fatal(a.ID)
+			}
+			continue
+		}
+		if !filepath.IsLocal(a.entry()) || a.entry() == "." {
+			t.Fatal(a.ID, a.entry())
+		}
+		if a.Kind != "Web" && len(a.steps()) == 0 {
+			t.Fatal("missing recipe", a.ID)
+		}
+	}
+}
+func testCenter(t *testing.T) *center {
+	return &center{store: Store(t.TempDir()), host: "localhost:12345", token: "secret", heads: map[string]string{}, sites: map[string]*site{}}
+}
+func TestLoopbackGuards(t *testing.T) {
+	c := testCenter(t)
+	for _, tc := range []struct {
+		host, origin, method, token string
+		status                      int
+	}{
+		{c.host, "http://" + c.host, "POST", c.token, 200},
+		{"elsewhere", "http://" + c.host, "POST", c.token, 403},
+		{c.host, "https://example.org", "POST", c.token, 403},
+		{c.host, "http://" + c.host, "GET", c.token, 403},
+		{c.host, "http://" + c.host, "POST", "", 403},
+	} {
+		req := httptest.NewRequest(tc.method, "http://"+tc.host+"/api", strings.NewReader(`{"Action":"state"}`))
+		req.Header.Set("Origin", tc.origin)
+		req.Header.Set("X-Center-Token", tc.token)
+		w := httptest.NewRecorder()
+		c.handler().ServeHTTP(w, req)
+		if w.Code != tc.status {
+			t.Fatal(tc, w.Code)
+		}
+	}
+}
+func TestRejectsUnknownOrStaleRequests(t *testing.T) {
+	c := testCenter(t)
+	for _, req := range []request{
+		{"install", "../etc", ""}, {"install", "kyst", strings.Repeat("a", 40)},
+		{"install", "kyst", ""}, {"install", "spor", ""}, {"remove", "kyst", ""}, {"launch", "kyst", ""},
+	} {
+		if _, err := c.action(req); err == nil {
+			t.Fatal(req)
+		}
+	}
+	c.job.Running = true
+	for _, op := range []string{"remove", "launch", "install", "quit"} {
+		if _, err := c.action(request{Action: op, ID: "kyst"}); err == nil {
+			t.Fatal(op)
+		}
+	}
+}
+func sourceZip(t *testing.T, sha, name string, mode os.FileMode) []byte {
+	t.Helper()
+	b := new(bytes.Buffer)
+	w := zip.NewWriter(b)
+	w.SetComment(sha)
+	header := &zip.FileHeader{Name: name}
+	header.SetMode(mode)
+	f, err := w.CreateHeader(header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprint(f, "app ", sha)
+	if err = w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+func TestUnsafeArchives(t *testing.T) {
+	for _, name := range []string{"other/index.html", "app/../escape", "app//absolute", "app/a/../../outside", "app/c:drive", "app/..\\escape", "app/link"} {
+		mode := os.FileMode(0644)
+		if name == "app/link" {
+			mode |= os.ModeSymlink
+		}
+		data := sourceZip(t, "", name, mode)
+		z, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = extract(z, "app/", filepath.Join(t.TempDir(), "src")); err == nil {
+			t.Fatal(name)
+		}
+	}
+}
+
+type transport func(*http.Request) (*http.Response, error)
+
+func (f transport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestInstallUpdateFailureAndRemoval(t *testing.T) {
+	c := testCenter(t)
+	app := catalog[0]
+	old := http.DefaultTransport
+	defer func() { http.DefaultTransport = old }()
+	install := func(rev string, broken bool) {
+		sha := strings.Repeat(rev, 40)
+		http.DefaultTransport = transport(func(req *http.Request) (*http.Response, error) {
+			var data []byte
+			switch req.URL.String() {
+			case "https://api.github.com/repos/vardirhq/kyst/commits/HEAD":
+				data = []byte(fmt.Sprintf(`{"sha":"%s"}`, sha))
+			case "https://codeload.github.com/vardirhq/kyst/zip/" + sha:
+				entry := "index.html"
+				if broken {
+					entry = "missing"
+				}
+				data = sourceZip(t, sha, "kyst-"+sha+"/"+entry, 0644)
+			default:
+				return nil, fmt.Errorf("unexpected URL %s", req.URL)
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(data))}, nil
+		})
+		if head, err := c.action(request{"check", "kyst", ""}); err != nil || head != sha {
+			t.Fatal(head, err)
+		}
+		if _, err := c.action(request{"install", "kyst", sha}); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			v, _ := c.action(request{Action: "job"})
+			j := v.(job)
+			if !j.Running {
+				if broken != (j.Error != "") {
+					t.Fatal(j)
+				}
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("timed out")
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	expect := func(rev string) {
+		data, err := os.ReadFile(c.store.entry(app))
+		if err != nil || string(data) != "app "+strings.Repeat(rev, 40) {
+			t.Fatal(string(data), err)
+		}
+	}
+	install("a", false)
+	expect("a")
+	install("b", true)
+	expect("a")
+	install("c", false)
+	expect("c")
+	if err := os.Rename(c.store.path("kyst"), c.store.path(".previous-kyst")); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.store.recover("kyst"); err != nil {
+		t.Fatal(err)
+	}
+	expect("c")
+	if err := c.store.remove("kyst", strings.Repeat("a", 40)); err == nil {
+		t.Fatal("accepted stale receipt")
+	}
+	if err := c.store.remove("kyst", strings.Repeat("c", 40)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(c.store.path("kyst")); !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+}
+func TestUnmanagedDirectory(t *testing.T) {
+	s := Store(t.TempDir())
+	if err := os.Mkdir(s.path("kyst"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.remove("kyst", strings.Repeat("0", 40)); err == nil {
+		t.Fatal("removed unrecognized installation")
+	}
+}
+func TestLock(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "lock")
+	first, err := lock(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	if _, err := lock(file); err == nil {
+		t.Fatal("acquired duplicate lock")
+	}
+}

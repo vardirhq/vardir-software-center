@@ -1,1 +1,66 @@
-# vardir-software-center
+# Vardir Software Center
+
+Browse 50 Vardir projects and manage supported software in your own user account. The center is a small Go executable with an embedded catalog, fonts and interface. It opens a private local page in your default browser. It needs no account, background system service, Node runtime or Git installation of its own.
+
+![Discover view captured from the running Software Center](docs/discover.png)
+
+## Run a portable build
+
+Choose the archive for your OS and CPU. Use x64 for Intel or AMD, and arm64 for Apple Silicon or Windows/Linux on ARM. Verify the download against SHA256SUMS and extract the archive.
+
+- **Linux** — run `./vardir-software-center`. The executable is built with CGO disabled for distributions using either glibc or musl. A current kernel, CA certificates, a browser and normally `xdg-open` are needed. Use `-no-open` to print the private URL on a minimal system.
+- **macOS** — open Vardir Software Center.app. The Go executable is in Contents/MacOS.
+- **Windows** — open vardir-software-center.exe.
+
+These are development builds without a publisher signature or Apple notarization. OS security settings may block them. You can build the center locally from reviewed source. Only Linux x64 was exercised during development. Individual applications have their own platform and library requirements.
+
+Run the center as your ordinary user. Relaunching it reopens the running session. Closing the browser tab leaves the local process running for web apps and builds. Use the gear menu → **Quit Software Center** to stop it. The session URL gives access to local management actions. Keep it private.
+
+## Manage apps
+
+- **Discover** works offline. Press `/` to search. Select **Supported here** for managed apps on the current OS, or **Ready to install** to also check for build tools on PATH. This check cannot verify compiler versions or every native development library.
+- **Install** resolves the current default-branch commit from the project's public GitHub repository. Review the linked revision and commands, then confirm. GitHub releases are optional. The 22 managed projects use source archives. The remaining 28 projects have descriptions and repository links, including Android apps and projects with special deployment steps.
+- **Installed** opens desktop and web apps. For command-line tools, **Usage** shows the executable path. No shell profile or system PATH is changed.
+- **Updates** compares managed revisions with GitHub on demand. A different revision is offered for review, including after a branch rewrite. A default-branch commit can be unstable. Close the app before updating or removing it.
+- **Remove** deletes only the managed installation after confirmation. Data saved inside the installation directory is deleted. External settings, browser storage, documents and package-manager caches remain.
+
+The catalog is bundled with the center. To add an app, define its repository ID, platform and recipe in `catalog.go`, verify the output and test it on the intended systems. Repository descriptions cannot register new build commands.
+
+## Build requirements and trust
+
+| App type | Local prerequisites |
+| --- | --- |
+| Kyst, Startpage | Browser only |
+| Rust desktop and CLI | Rustup, Cargo, compiler/linker and the project's native libraries |
+| Tauri | Rust, Node.js and npm, plus [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) including WebKitGTK on Linux |
+| Electron and npm projects | Recent Node.js and npm. Native modules can require Python and C++ tools |
+| Edda | Bun |
+
+**Build scripts and their dependencies run with your account's permissions, without a sandbox.** Review source before installing. The downloader uses HTTPS, validates the archive's declared commit against the approved SHA, rejects unsafe paths and symlinks, and caps source archives at 512 MiB compressed and 2 GiB extracted. These checks do not authenticate a publisher signature. Builds can use substantially more disk space and bandwidth than the center. GitHub's unauthenticated API limits apply.
+
+The service listens on IPv4 loopback, checks Host, Origin and a random session token for API requests, and serves installed web apps on separate local origins. Local web apps keep their ports across launches for browser storage. A busy port prevents launching that app until it becomes available. No service workers are installed. Online features of individual apps may still contact their providers.
+
+Files are staged on the same filesystem as the destination. A validated build replaces the previous folder by renaming it aside, then moving the new version into place. Startup restores a pending backup after an interrupted switch. A failed build leaves the installed version intact. A forced shutdown can leave temporary build directories.
+
+The default root is `Vardir/SoftwareCenter` under XDG_DATA_HOME (normally ~/.local/share), macOS Application Support or Windows AppData/Roaming. Settings shows the exact path. Use `-data /absolute/path` to choose a separate private library. Only installations with center receipts are managed.
+
+## Development
+
+Use a current Go toolchain (1.24.4 or newer). The Go module uses only the standard library.
+
+```sh
+go run .
+go test ./...
+go vet ./...
+go test -race ./...
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" .
+python3 tools/package.py
+```
+
+The packaging script runs on Linux or macOS and creates six archives and SHA256SUMS in `dist/`. The GitHub Actions build also uploads these files as an artifact. The test suite uses simulated GitHub responses and temporary directories. It covers access checks, archive validation, stale requests, updating, recovery, removal and locking.
+
+Linux x64 live checks covered installing Kyst, Lytt, RE:CODE, Tunga and Skald, opening the local Kyst site, executing CLI help/version, checking updates, replacing a simulated older Kyst receipt and removing managed copies. The other recipes need individual target-system validation.
+
+## Design and assets
+
+The palette, Vardir mark and project mockups come from [Vardir](https://github.com/vardirhq/vardir/tree/649d2fd) and are used here for the Vardir catalog. The website project illustrations are marked **Mockup**. Kyst was captured from a running local install in snapshot mode. Other project previews come from the corresponding repositories' documentation, application artwork or store listings. The MLDC preview uses simulation mode. Previews may differ from the current source revision. Space Grotesk and Space Mono are embedded as Latin WOFF2 subsets with their license files in `ui/`.

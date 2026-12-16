@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="icon.svg" />
+    <link rel="stylesheet" href="style.css" />
+    <title>Vardir Software Center</title>
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap top">
+        <button class="brand" data-tab="Discover">
+          <img src="mark.svg" alt="" />Vardir <span>Software Center</span>
+        </button>
+        <nav aria-label="Library">
+          <button data-tab="Discover">Discover</button
+          ><button data-tab="Installed">
+            Installed <small id="installed"></small></button
+          ><button data-tab="Updates">
+            Updates <small id="updates"></small>
+          </button>
+        </nav>
+        <div class="end">
+          <span id="platform"></span
+          ><button
+            id="settings"
+            aria-label="Center settings"
+            title="Center settings"
+          ></button>
+        </div>
+      </div>
+    </header>
+    <main class="wrap">
+      <aside id="notice" role="status" hidden></aside>
+      <section id="feature" aria-label="Featured software"></section>
+      <div class="tools">
+        <h1 id="heading">All software</h1>
+        <div class="filters">
+          <label class="search"
+            ><span id="magnify"></span
+            ><input
+              type="search"
+              id="search"
+              placeholder="Search software"
+              aria-label="Search software"
+            /><kbd>/</kbd></label
+          >
+          <label class="filter"
+            ><span id="filterIcon"></span
+            ><select id="category" aria-label="Filter by category">
+              <option value="">All categories</option>
+              <option value="ready">Ready to install</option>
+              <option value="available">Supported here</option>
+            </select></label
+          >
+          <button id="check" class="primary" hidden>Check for updates</button>
+        </div>
+      </div>
+      <div id="grid"></div>
+      <footer>
+        <span>Vardir Software Center · 0.1.0</span
+        ><a href="https://github.com/vardirhq" target="_blank" rel="noreferrer"
+          >Vardir on GitHub ↗</a
+        >
+      </footer>
+    </main>
+    <dialog id="dialog" aria-labelledby="title"></dialog>
+  </body>
+</html>
