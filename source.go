@@ -97,18 +97,18 @@ func fetch(a App, sha, work string, log func(string)) error {
 	if z.Comment != sha {
 		return fmt.Errorf("archive revision does not match the confirmed commit")
 	}
-	return extract(z, a.ID+"-"+sha+"/", filepath.Join(work, "src"))
+	return extract(z.File, a.ID+"-"+sha+"/", filepath.Join(work, "src"))
 }
 
-func extract(z *zip.Reader, prefix, dir string) error {
-	if len(z.File) > 80000 {
+func extract(files []*zip.File, prefix, dir string) error {
+	if len(files) > 80000 {
 		return fmt.Errorf("too many source files")
 	}
 	if err := os.Mkdir(dir, 0700); err != nil {
 		return err
 	}
 	var remaining int64 = 2 << 30
-	for _, f := range z.File {
+	for _, f := range files {
 		name, ok := strings.CutPrefix(f.Name, prefix)
 		if !ok || strings.ContainsAny(name, "\\:") {
 			return fmt.Errorf("unexpected archive path %q", f.Name)

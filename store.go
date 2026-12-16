@@ -151,3 +151,36 @@ func (s Store) remove(id, sha string) error {
 	}
 	return os.RemoveAll(trash)
 }
+
+// Settings are the center's own preferences, kept in the library root.
+type Settings struct {
+	AutoCheck bool   // check for a new center release when it has not been checked for a week
+	LastCheck string // RFC 3339 time of the last successful check
+}
+
+func (s Store) settings() Settings {
+	var v Settings
+	data, err := os.ReadFile(filepath.Join(string(s), "settings.json"))
+	if err == nil {
+		json.Unmarshal(data, &v)
+	}
+	return v
+}
+func (s Store) saveSettings(v Settings) error {
+	data, _ := json.Marshal(v)
+	tmp := filepath.Join(string(s), ".settings.json.tmp")
+	if err := os.WriteFile(tmp, data, 0600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(string(s), "settings.json"))
+}
+func (s Store) setAutoCheck(on bool) error {
+	v := s.settings()
+	v.AutoCheck = on
+	return s.saveSettings(v)
+}
+func (s Store) checked() {
+	v := s.settings()
+	v.LastCheck = time.Now().UTC().Format(time.RFC3339)
+	s.saveSettings(v)
+}

@@ -51,6 +51,7 @@ let apps = [],
   system = "",
   root = "",
   version = "",
+  settings = {},
   center = null,
   busy = false,
   checking = false,
@@ -305,6 +306,7 @@ async function refresh() {
   system = data.platform;
   root = data.root;
   version = data.version;
+  settings = data.settings;
   $("version").textContent = "Vardir Software Center · " + version;
   job = data.job;
   busy = job.Running;
@@ -391,11 +393,17 @@ async function reconnect() {
   busy = true;
   note("Restarting Software Center…");
   const previous = version;
+  let down = false;
   await sleep(800);
-  for (let i = 0; i < 40; i++) {
+  // The new version answers on the same port. After a rollback the version is
+  // unchanged, so a response after the old server went away also counts.
+  for (let i = 0; i < 90; i++) {
     try {
-      if ((await api("state")).version !== previous) return location.reload();
-    } catch {}
+      const data = await api("state");
+      if (down || data.version !== previous) return location.reload();
+    } catch {
+      down = true;
+    }
     await sleep(500);
   }
   busy = false;
@@ -536,6 +544,11 @@ document.addEventListener("click", async (event) => {
           escapeText(root) +
           '</code><p>Updates follow each project’s default branch on GitHub. Build tools and app dependencies are separate downloads.</p><p>Quitting also stops local web apps.</p><div class="row">' +
           (version === "dev"
+            ? "<p>Development build. Pull and rebuild the source to update it.</p>"
+            : '<label class="check"><input type="checkbox" id="autocheck"' +
+              (settings.AutoCheck ? " checked" : "") +
+              "> Check for Software Center updates weekly</label>") +
+          (version === "dev"
             ? ""
             : '<button class="primary" id="selfcheck">Check for updates</button>') +
           '<button class="secondary" id="quit">Quit Software Center</button></div>',
@@ -555,6 +568,15 @@ document.addEventListener("click", async (event) => {
     failure(e);
   }
 });
+document.addEventListener("change", async (event) => {
+  if (event.target.id !== "autocheck") return;
+  try {
+    settings = await api("autocheck", event.target.checked ? "on" : "off");
+  } catch (e) {
+    failure(e);
+  }
+});
+const week = 7 * 24 * 3600 * 1000;
 $("search").oninput = render;
 $("category").onchange = render;
 $("check").onclick = check;
@@ -570,5 +592,10 @@ refresh()
       $("category").add(new Option(category, category));
     if (busy) watch().catch(failure);
     else if (job.Error) note(job.Error, true);
+    else if (
+      settings.AutoCheck &&
+      !(Date.now() - Date.parse(settings.LastCheck) < week)
+    )
+      checkCenter(true);
   })
   .catch(failure);

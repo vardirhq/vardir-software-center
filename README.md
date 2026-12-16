@@ -12,13 +12,17 @@ Download the archive for your OS and CPU from the [latest release](https://githu
 - **macOS** — open Vardir Software Center.app. The Go executable is in Contents/MacOS.
 - **Windows** — open vardir-software-center.exe.
 
-These are development builds without a publisher signature or Apple notarization. OS security settings may block them. You can build the center locally from reviewed source. Only Linux x64 was exercised during development. Individual applications have their own platform and library requirements.
+Releases are signed and notarized for macOS, and signed for Windows, once the publisher certificates are configured (see [Releases](#releases)). Until then they are unsigned, and OS security settings may block them on first launch. You can build the center locally from reviewed source. Only Linux x64 was exercised during development. Individual applications have their own platform and library requirements.
 
 Run the center as your ordinary user. Relaunching it reopens the running session. Closing the browser tab leaves the local process running for web apps and builds. Use the gear menu → **Quit Software Center** to stop it. The session URL gives access to local management actions. Keep it private.
 
 ## Update the center
 
-Open the gear menu → **Check for updates**. Checking for app updates on the **Updates** tab also checks for a new center release. If a newer release exists, the center downloads the archive for your system, verifies it against the release's SHA256SUMS, replaces its own executable (or the whole app bundle on macOS) and restarts. The open tab reconnects on its own. Installed apps and your library are not changed.
+Open the gear menu → **Check for updates**. Checking for app updates on the **Updates** tab also checks for a new center release. If a newer release exists, the center downloads the archive for your system and verifies it. It then runs the new version once to check that it starts, replaces its own executable (or the whole app bundle on macOS) and restarts. The open tab reconnects on its own. If the new version does not start within 30 seconds, the center puts the previous version back, starts it and says what happened. Installed apps and your library are not changed.
+
+To be told about new releases without checking, turn on **Check for Software Center updates weekly** in the gear menu. It is off by default. When it is on, the center checks GitHub when the interface opens and a week has passed since the last check.
+
+Every release's SHA256SUMS is signed with a Vardir key built into the center. An update is refused unless the signature matches that key and the archive matches SHA256SUMS. A release published without them, or still waiting for its packages, is not offered.
 
 From a terminal, quit the center and run `vardir-software-center -update`. `-version` prints the running version.
 
@@ -65,7 +69,7 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" .
 python3 tools/package.py
 ```
 
-The packaging script runs on Linux or macOS and creates six archives and SHA256SUMS in `dist/`. Set `VERSION=1.2.3` to stamp a release version into the executables and macOS bundle. The GitHub Actions build also uploads these files as an artifact. The test suite uses simulated GitHub responses and temporary directories. It covers access checks, archive validation, stale requests, updating, recovery, removal and locking.
+The packaging script runs on Linux or macOS and creates six archives and SHA256SUMS in `dist/`. `build` and `archive` run its two halves, so executables can be signed in between. Set `VERSION=1.2.3` to stamp a release version into the executables and macOS bundle. The GitHub Actions build tests on Linux, macOS and Windows and uploads the packages as an artifact. The test suite uses simulated GitHub responses and temporary directories. It covers access checks, archive validation, stale requests, updating, recovery, removal and locking.
 
 Linux x64 live checks covered installing Kyst, Lytt, RE:CODE, Tunga and Skald, opening the local Kyst site, executing CLI help/version, checking updates, replacing a simulated older Kyst receipt and removing managed copies. The other recipes need individual target-system validation.
 
@@ -81,4 +85,33 @@ The Release workflow tests and packages the center, then attaches the six archiv
 - push a version tag: `git tag v1.2.3 && git push origin v1.2.3`. The workflow creates the release with generated notes.
 - run **Actions → Release → Run workflow** with a version such as `1.2.3`. The workflow creates the tag at the selected commit.
 
-Versions follow `MAJOR.MINOR.PATCH`. A suffix such as `1.2.3-rc.1` publishes a prerelease, which the built-in updater ignores.
+Versions follow `MAJOR.MINOR.PATCH`. A suffix such as `1.2.3-rc.1` publishes a prerelease, which the built-in updater ignores. Before building, the workflow checks that the commit is on `main` and that the version is newer than every published release. Anything else would never be offered as an update.
+
+### Update signing key (required)
+
+Releases fail until the signing key is set up. Do this once, from the repository root on a computer you trust:
+
+```sh
+go run ./tools/release keygen > update-signing-key.txt
+gh secret set UPDATE_SIGNING_KEY --repo vardirhq/vardir-software-center < update-signing-key.txt
+git add internal/release/key.go && git commit -m "Add update signing key"
+```
+
+`keygen` writes the public key to `internal/release/key.go` and the private key to the file. Merge the commit before the first release. Move the private key into a password manager or similar, then delete the file (it is ignored by Git). If the secret is lost without a backup, a new key has to be released that existing copies do not trust, and their users must download that update by hand.
+
+To replace the key, run the same steps with `ROTATE=1 go run ./tools/release keygen`. That adds the new public key next to the old one. Release at least one version that lists both before removing the old one.
+
+### Platform signing (optional)
+
+Without these secrets the workflow publishes unsigned macOS and Windows builds and notes it in the run summary.
+
+| Secret | Content |
+| --- | --- |
+| `MACOS_CERTIFICATE` | Base64 of a *Developer ID Application* certificate exported as .p12 (Apple Developer Program) |
+| `MACOS_CERTIFICATE_PASSWORD` | Password of that .p12 |
+| `APPLE_API_KEY` | Base64 of an App Store Connect API key (.p8) for notarization |
+| `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` | That key's ID and issuer ID |
+| `WINDOWS_CERTIFICATE` | Base64 of an Authenticode code-signing certificate (.pfx) |
+| `WINDOWS_CERTIFICATE_PASSWORD` | Password of that .pfx |
+
+Store a file with `base64 < file | gh secret set NAME --repo vardirhq/vardir-software-center`. macOS builds are signed with the hardened runtime, notarized and stapled on a macOS runner. Windows executables are signed with osslsigncode and timestamped. Most Windows certificates issued since 2023 are kept on a hardware token or a cloud service and cannot be exported as .pfx. Those need a different signing step, such as Azure Trusted Signing.

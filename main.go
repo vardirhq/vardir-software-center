@@ -36,9 +36,12 @@ type center struct {
 	sites       map[string]*site
 	job         job
 	exit        chan struct{}
-	release     *Release // newest release from the last selfcheck
-	restart     string   // executable to run after an update, set when exiting
+	release     *Release  // newest release from the last selfcheck
+	updated     *handover // set when exiting to start an installed update
 }
+
+// handover is what the exiting center needs to start, and if necessary roll back, an update.
+type handover struct{ exe, path, from, to string }
 
 type item struct {
 	App
@@ -68,7 +71,7 @@ func (c *center) state() any {
 		}
 		list = append(list, i)
 	}
-	return map[string]any{"apps": list, "platform": runtime.GOOS, "arch": runtime.GOARCH, "job": c.job, "root": c.store, "version": version}
+	return map[string]any{"apps": list, "platform": runtime.GOOS, "arch": runtime.GOARCH, "job": c.job, "root": c.store, "version": version, "settings": c.store.settings()}
 }
 func (c *center) run(a App, sha string) {
 	err := c.store.install(a, sha, func(status string) {
@@ -98,13 +101,13 @@ func (c *center) quit() {
 }
 
 func (c *center) selfUpdate(r *Release, path string, bundle bool) {
-	// Resolve before the swap: the running file is renamed aside and deleted.
+	// Resolve before the swap: the running file is renamed aside.
 	exe, err := os.Executable()
 	if err == nil {
 		exe, err = filepath.EvalSymlinks(exe)
 	}
 	if err == nil {
-		err = applySelf(r, path, bundle, func(status string) {
+		err = applySelf(r, path, bundle, true, func(status string) {
 			c.mu.Lock()
 			defer c.mu.Unlock()
 			c.job.Status = status
@@ -119,7 +122,7 @@ func (c *center) selfUpdate(r *Release, path string, bundle bool) {
 		return
 	}
 	c.job.Status = "Restarting Software Center " + r.Version
-	c.restart = exe
+	c.updated = &handover{exe, path, version, r.Version}
 	c.quit()
 }
 
@@ -146,8 +149,14 @@ func (c *center) action(q request) (any, error) {
 		c.mu.Lock()
 		if err == nil {
 			c.release = r
+			c.store.checked()
 		}
 		return r, err
+	case "autocheck":
+		if err := c.store.setAutoCheck(q.ID == "on"); err != nil {
+			return nil, err
+		}
+		return c.store.settings(), nil
 	case "selfupdate":
 		if c.job.Running {
 			return nil, fmt.Errorf("another operation is running")
@@ -262,9 +271,13 @@ func main() {
 		return
 	}
 	// An update hands over the port and token so the open tab reconnects.
-	resume := os.Getenv(resumeEnv)
-	os.Unsetenv(resumeEnv)
-	cleanupUpdate()
+	resume, trial, notice := os.Getenv(resumeEnv), os.Getenv(trialEnv), os.Getenv(noticeEnv)
+	for _, name := range []string{resumeEnv, trialEnv, noticeEnv} {
+		os.Unsetenv(name)
+	}
+	if trial == "" {
+		cleanupUpdate() // a trial start leaves the previous version for rollback
+	}
 	if *data == "" {
 		root, err := os.UserConfigDir()
 		if err != nil {
@@ -300,7 +313,7 @@ func main() {
 	if err != nil {
 		// A second launch should reopen the UI when the browser tab was closed.
 		data, readErr := os.ReadFile(session)
-		if readErr == nil && regexp.MustCompile(`^http://localhost:[0-9]{1,5}/#[a-f0-9]{64}$`).Match(data) {
+		if readErr == nil && sessionURL.Match(data) {
 			openCenter(string(data), *noOpen)
 			return
 		}
@@ -318,6 +331,9 @@ func main() {
 		token = hex.EncodeToString(secret)
 	}
 	c := center{store: Store(root), host: fmt.Sprintf("localhost:%d", listen.Addr().(*net.TCPAddr).Port), token: token, heads: map[string]string{}, sites: map[string]*site{}, exit: make(chan struct{}, 1)}
+	if notice != "" {
+		c.job = job{ID: selfID, Status: "Software Center update rolled back", Error: notice}
+	}
 	for _, a := range catalog {
 		if err = c.store.recover(a.ID); err != nil {
 			log.Print(err)
@@ -338,21 +354,37 @@ func main() {
 		log.Fatal(err)
 	}
 	c.mu.Lock()
-	next := c.restart
+	next := c.updated
 	c.mu.Unlock()
-	if next == "" {
+	if next == nil {
 		return
 	}
 	guard.Close()
 	os.Remove(session)
-	env := append(os.Environ(), fmt.Sprintf("%s=%d:%s", resumeEnv, listen.Addr().(*net.TCPAddr).Port, c.token))
-	if err = restart(next, env); err != nil {
-		log.Fatal("Updated, but could not restart. Start the Software Center again: ", err)
+	resumeVar := fmt.Sprintf("%s=%d:%s", resumeEnv, listen.Addr().(*net.TCPAddr).Port, c.token)
+	err = handOff(next.exe, session, append(os.Environ(), resumeVar, trialEnv+"=1"), 30*time.Second)
+	if err == nil {
+		if runtime.GOOS != "windows" {
+			os.RemoveAll(next.path + ".old")
+		}
+		os.Exit(0) // skip deferred cleanup: the new instance owns the session file now
 	}
-	os.Exit(0) // skip deferred cleanup: the new instance owns the session file now
+	msg := fmt.Sprintf("Software Center %s did not start: %v. Restored %s.", next.to, err, next.from)
+	log.Print(msg)
+	if err = rollback(next.path); err != nil {
+		log.Fatal("Could not restore the previous version. Download the Software Center again: ", err)
+	}
+	if err = handOff(next.exe, session, append(os.Environ(), resumeVar, noticeEnv+"="+msg), 30*time.Second); err != nil {
+		log.Fatal("Restored the previous version, but could not start it. Start the Software Center again: ", err)
+	}
+	os.Exit(0)
 }
 
-const resumeEnv = "VARDIR_CENTER_RESUME"
+const (
+	resumeEnv = "VARDIR_CENTER_RESUME" // port:token of the previous instance
+	trialEnv  = "VARDIR_CENTER_TRIAL"  // set on the first start of an update
+	noticeEnv = "VARDIR_CENTER_NOTICE" // shown in the interface after a rollback
+)
 
 // resumed listens on the previous instance's port with its token, or returns nil.
 func resumed(handoff string) (net.Listener, string) {

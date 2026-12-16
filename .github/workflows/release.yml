@@ -4,6 +4,12 @@ name: Release
 #   the API): the packages are added to it and its title and notes are kept
 # - push a tag (git tag v1.2.3 && git push origin v1.2.3): a release is created
 # - run this workflow from the Actions tab with a version number
+#
+# Required secret: UPDATE_SIGNING_KEY (see README → Releases).
+# Optional secrets, each step is skipped without them:
+#   macOS signing      MACOS_CERTIFICATE, MACOS_CERTIFICATE_PASSWORD
+#   macOS notarization APPLE_API_KEY, APPLE_API_KEY_ID, APPLE_API_ISSUER
+#   Windows signing    WINDOWS_CERTIFICATE, WINDOWS_CERTIFICATE_PASSWORD
 on:
   release:
     types: [published]
@@ -28,10 +34,18 @@ jobs:
       tag: ${{ steps.plan.outputs.tag }}
       prerelease: ${{ steps.plan.outputs.prerelease }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # to check that the commit is on main
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT: ${{ inputs.version || github.ref_name }}
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
           version="${INPUT#v}"
           if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
@@ -42,15 +56,128 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == push ]] && gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "::notice::Release v$version exists. Its release event attaches the packages."
             echo "build=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_SHA is not on main. Release from a commit that has been merged."
+            exit 1
+          fi
+          if ! go run ./tools/release keycheck; then
+            echo "::error::Set up the update signing key before releasing. See README → Releases."
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --jq '.[] | select(.draft | not) | .tag_name' \
+            | go run ./tools/release check "$version"
+          echo "build=true" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
           echo "prerelease=$([[ "$version" == *-* ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-  release:
+
+  test:
     needs: plan
     if: needs.plan.outputs.build == 'true'
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - run: go vet ./...
+      - run: go test -race ./...
+        if: runner.os != 'Windows'
+      - run: go test ./...
+        if: runner.os == 'Windows'
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - run: node --check ui/app.js
+      - run: python3 tools/package.py build
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stage
+          path: dist/stage/
+
+  sign-macos:
+    needs: build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: stage
+          path: stage
+      - name: Sign and notarize
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          shopt -s nullglob
+          apps=(stage/macos-*/"Vardir Software Center.app")
+          for app in "${apps[@]}"; do chmod 755 "$app/Contents/MacOS/vardir-software-center"; done
+          if [[ -z "$MACOS_CERTIFICATE" ]]; then
+            echo "::notice::MACOS_CERTIFICATE is not set. The macOS app is published unsigned."
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(uuidgen)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          echo "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain"
+          identity="$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application/ { print $2; exit }')"
+          if [[ -z "$identity" ]]; then
+            echo "::error::MACOS_CERTIFICATE has no Developer ID Application identity."
+            exit 1
+          fi
+          for app in "${apps[@]}"; do
+            codesign --force --options runtime --timestamp --sign "$identity" "$app"
+            codesign --verify --strict --verbose=2 "$app"
+          done
+          if [[ -z "$APPLE_API_KEY" ]]; then
+            echo "::notice::APPLE_API_KEY is not set. The macOS app is signed but not notarized."
+            exit 0
+          fi
+          echo "$APPLE_API_KEY" | base64 --decode > "$RUNNER_TEMP/key.p8"
+          for app in "${apps[@]}"; do
+            ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notarize.zip"
+            xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" --wait --output-format json \
+              --key "$RUNNER_TEMP/key.p8" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" > "$RUNNER_TEMP/notary.json"
+            cat "$RUNNER_TEMP/notary.json"
+            python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1]))["status"] != "Accepted")' "$RUNNER_TEMP/notary.json"
+            xcrun stapler staple "$app"
+            xcrun stapler validate "$app"
+          done
+          rm "$RUNNER_TEMP/key.p8"
+      - name: Remove signing keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stage-macos
+          path: stage/macos-*/
+
+  publish:
+    needs: [plan, test, sign-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write # create the tag and release, upload packages
@@ -65,13 +192,42 @@ jobs:
         with:
           go-version: stable
           cache: false
-      - run: go vet ./... && go test -race ./...
-      - run: node --check ui/app.js
-      - run: python3 tools/package.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: stage
+          path: dist/stage
+      - run: rm -rf dist/stage/macos-*
+      - uses: actions/download-artifact@v4
+        with:
+          name: stage-macos
+          path: dist/stage
+      - name: Sign Windows executables
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if [[ -z "$WINDOWS_CERTIFICATE" ]]; then
+            echo "::notice::WINDOWS_CERTIFICATE is not set. The Windows executables are published unsigned."
+            exit 0
+          fi
+          sudo apt-get update -qq && sudo apt-get install -y -qq osslsigncode
+          echo "$WINDOWS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.pfx"
+          for exe in dist/stage/windows-*/vardir-software-center.exe; do
+            osslsigncode sign -pkcs12 "$RUNNER_TEMP/certificate.pfx" -pass "$WINDOWS_CERTIFICATE_PASSWORD" \
+              -h sha256 -n "Vardir Software Center" -i "https://github.com/$GITHUB_REPOSITORY" \
+              -ts http://timestamp.digicert.com -in "$exe" -out "$exe.signed"
+            mv "$exe.signed" "$exe"
+          done
+          rm "$RUNNER_TEMP/certificate.pfx"
+      - run: python3 tools/package.py archive
       - name: Check stamped version
         run: |
           tar -xzf dist/vardir-software-center-linux-x64.tar.gz -C "$RUNNER_TEMP" vardir-software-center
           test "$("$RUNNER_TEMP/vardir-software-center" -version)" = "$VERSION"
+      - name: Sign SHA256SUMS
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: go run ./tools/release sign dist/SHA256SUMS
       - uses: actions/attest-build-provenance@v2
         with:
           subject-path: dist/*
@@ -80,7 +236,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ needs.plan.outputs.prerelease }}
         run: |
-          assets=(dist/*.tar.gz dist/*.zip dist/SHA256SUMS)
+          assets=(dist/*.tar.gz dist/*.zip dist/SHA256SUMS dist/SHA256SUMS.sig)
           if [[ "$GITHUB_EVENT_NAME" == release ]]; then
             gh release upload "$TAG" "${assets[@]}" --clobber
             exit 0
