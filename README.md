@@ -1,0 +1,1 @@
+# vardir-software-center
