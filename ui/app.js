@@ -50,6 +50,8 @@ let apps = [],
   slide = 0,
   system = "",
   root = "",
+  version = "",
+  center = null,
   busy = false,
   checking = false,
   checked = false,
@@ -212,13 +214,14 @@ function render() {
       '</h2><button data-tab="Discover">Browse all software →</button></div>';
   }
 }
-function note(text = "", error = false) {
+function note(text = "", error = false, extra = "") {
   $("notice").hidden = !text;
   $("notice").className = error ? "error" : "";
   $("notice").innerHTML =
     "<span>" +
     escapeText(text) +
     "</span>" +
+    extra +
     (busy
       ? '<div class="loader"></div>'
       : '<button aria-label="Dismiss" data-dismiss>' +
@@ -301,6 +304,8 @@ async function refresh() {
   apps = data.apps;
   system = data.platform;
   root = data.root;
+  version = data.version;
+  $("version").textContent = "Vardir Software Center · " + version;
   job = data.job;
   busy = job.Running;
   $("platform").innerHTML =
@@ -361,17 +366,78 @@ async function prepare(a) {
  <div class="row"><button class="primary" data-confirm="${a.ID}" data-sha="${sha}">${a.Steps?.length ? "Build and " + verb.toLowerCase() : verb}</button><button class="secondary" data-close>Cancel</button></div>`,
   );
 }
+const selfID = "software-center";
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 async function watch() {
   while (job.Running) {
     busy = true;
     note(job.Status);
-    await new Promise((done) => setTimeout(done, 650));
-    job = await api("job");
+    await sleep(650);
+    try {
+      job = await api("job");
+    } catch (e) {
+      // The center stops serving as soon as its own update is installed.
+      if (job.ID === selfID) return reconnect();
+      throw e;
+    }
   }
   const finished = job;
+  if (finished.ID === selfID && !finished.Error) return reconnect();
   await refresh();
   note(finished.Status, !!finished.Error);
   if (finished.Error) failure(Error(finished.Error));
+}
+async function reconnect() {
+  busy = true;
+  note("Restarting Software Center…");
+  const previous = version;
+  await sleep(800);
+  for (let i = 0; i < 40; i++) {
+    try {
+      if ((await api("state")).version !== previous) return location.reload();
+    } catch {}
+    await sleep(500);
+  }
+  busy = false;
+  note(
+    "Software Center was updated. If it opened in a new tab, you can close this one.",
+  );
+}
+function centerDetails(r) {
+  if (!r.Available)
+    return modal(
+      "Software Center is up to date",
+      "<p>Version " +
+        escapeText(r.Current) +
+        ' is the latest release.</p><button class="secondary" data-close>Close</button>',
+    );
+  modal(
+    "Update Software Center?",
+    `<p>${escapeText(r.Current)} → <a href="${escapeText(r.URL)}" target="_blank" rel="noreferrer">${escapeText(r.Version)} ↗</a> · ${size(r.Size)}</p>${r.Notes ? "<pre>" + escapeText(r.Notes) + "</pre>" : ""}
+ <p>The release archive is checked against its SHA256SUMS, then replaces this copy of the center and restarts it. Installed apps are not changed. Running local web apps stop during the restart.</p>
+ <div class="row"><button class="primary" data-selfupdate="${escapeText(r.Version)}">Update and restart</button><button class="secondary" data-close>Not now</button></div>`,
+  );
+}
+async function checkCenter(quiet) {
+  if (version === "dev") {
+    if (!quiet) throw Error("This is a development build. Pull and rebuild the source to update it.");
+    return;
+  }
+  if (!quiet) modal("Software Center", '<p id="resolve">Checking for a new release…</p>');
+  try {
+    center = await api("selfcheck");
+  } catch (e) {
+    if (!quiet) throw e;
+    return;
+  }
+  if (!quiet) {
+    if ($("resolve")?.isConnected && dialog.open) centerDetails(center);
+  } else if (center.Available)
+    note(
+      "Software Center " + center.Version + " is available.",
+      false,
+      '<button class="secondary" data-center>Review</button>',
+    );
 }
 async function check() {
   if (checking || busy) return;
@@ -399,6 +465,7 @@ async function check() {
       : "Checked " + installed.length + " installed apps.",
     !!failures.length,
   );
+  if (!failures.length) await checkCenter(true);
 }
 function navigate(next) {
   tab = next;
@@ -433,6 +500,13 @@ document.addEventListener("click", async (event) => {
       render();
       await watch();
     }
+    if (d.center !== undefined) centerDetails(center);
+    if (d.selfupdate) {
+      button.disabled = true;
+      job = await api("selfupdate", "", d.selfupdate);
+      dialog.close();
+      await watch();
+    }
     if (d.remove) {
       const a = find(d.remove);
       modal(
@@ -454,12 +528,22 @@ document.addEventListener("click", async (event) => {
     if (button.id === "settings")
       modal(
         "Software Center",
-        "<p>Vardir · 0.1.0 · " +
+        "<p>Vardir · " +
+          escapeText(version) +
+          " · " +
           platform(system) +
           "</p><p>Installations are managed for this user only.</p><code>" +
           escapeText(root) +
-          '</code><p>Updates follow each project’s default branch on GitHub. Build tools and app dependencies are separate downloads.</p><p>Quitting also stops local web apps.</p><button class="secondary" id="quit">Quit Software Center</button>',
+          '</code><p>Updates follow each project’s default branch on GitHub. Build tools and app dependencies are separate downloads.</p><p>Quitting also stops local web apps.</p><div class="row">' +
+          (version === "dev"
+            ? ""
+            : '<button class="primary" id="selfcheck">Check for updates</button>') +
+          '<button class="secondary" id="quit">Quit Software Center</button></div>',
       );
+    if (button.id === "selfcheck") {
+      if (busy) throw Error("Wait for the current operation to finish.");
+      await checkCenter(false);
+    }
     if (button.id === "quit") {
       await api("quit");
       dialog.close();

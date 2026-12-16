@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +36,8 @@ type center struct {
 	sites       map[string]*site
 	job         job
 	exit        chan struct{}
+	release     *Release // newest release from the last selfcheck
+	restart     string   // executable to run after an update, set when exiting
 }
 
 type item struct {
@@ -65,7 +68,7 @@ func (c *center) state() any {
 		}
 		list = append(list, i)
 	}
-	return map[string]any{"apps": list, "platform": runtime.GOOS, "arch": runtime.GOARCH, "job": c.job, "root": c.store}
+	return map[string]any{"apps": list, "platform": runtime.GOOS, "arch": runtime.GOARCH, "job": c.job, "root": c.store, "version": version}
 }
 func (c *center) run(a App, sha string) {
 	err := c.store.install(a, sha, func(status string) {
@@ -84,6 +87,42 @@ func (c *center) run(a App, sha string) {
 	c.job.Status = a.Name + " installed"
 }
 
+const selfID = "software-center"
+
+// quit stops the server. Call with c.mu held.
+func (c *center) quit() {
+	select {
+	case c.exit <- struct{}{}:
+	default:
+	}
+}
+
+func (c *center) selfUpdate(r *Release, path string, bundle bool) {
+	// Resolve before the swap: the running file is renamed aside and deleted.
+	exe, err := os.Executable()
+	if err == nil {
+		exe, err = filepath.EvalSymlinks(exe)
+	}
+	if err == nil {
+		err = applySelf(r, path, bundle, func(status string) {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.job.Status = status
+		})
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.job.Running = false
+	if err != nil {
+		c.job.Error = err.Error()
+		c.job.Status = "Software Center update failed"
+		return
+	}
+	c.job.Status = "Restarting Software Center " + r.Version
+	c.restart = exe
+	c.quit()
+}
+
 func (c *center) action(q request) (any, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -96,11 +135,34 @@ func (c *center) action(q request) (any, error) {
 		if c.job.Running {
 			return nil, fmt.Errorf("wait for the current build to finish")
 		}
-		select {
-		case c.exit <- struct{}{}:
-		default:
-		}
+		c.quit()
 		return true, nil
+	case "selfcheck":
+		if version == "dev" {
+			return nil, fmt.Errorf("this is a development build. Pull and rebuild the source to update it")
+		}
+		c.mu.Unlock()
+		r, err := checkSelf()
+		c.mu.Lock()
+		if err == nil {
+			c.release = r
+		}
+		return r, err
+	case "selfupdate":
+		if c.job.Running {
+			return nil, fmt.Errorf("another operation is running")
+		}
+		r := c.release
+		if r == nil || !r.Available || q.SHA != r.Version {
+			return nil, fmt.Errorf("check for a Software Center update first")
+		}
+		path, bundle, err := target()
+		if err != nil {
+			return nil, err
+		}
+		c.job = job{ID: selfID, Running: true, Status: "Preparing update"}
+		go c.selfUpdate(r, path, bundle)
+		return c.job, nil
 	}
 	var a App
 	for _, app := range catalog {
@@ -192,7 +254,17 @@ func openCenter(url string, printOnly bool) {
 func main() {
 	noOpen := flag.Bool("no-open", false, "print the private local URL without launching a browser")
 	data := flag.String("data", "", "managed installation directory")
+	update := flag.Bool("update", false, "update the Software Center to the latest release and exit")
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(version)
+		return
+	}
+	// An update hands over the port and token so the open tab reconnects.
+	resume := os.Getenv(resumeEnv)
+	os.Unsetenv(resumeEnv)
+	cleanupUpdate()
 	if *data == "" {
 		root, err := os.UserConfigDir()
 		if err != nil {
@@ -217,6 +289,12 @@ func main() {
 	if err = os.MkdirAll(root, 0700); err != nil {
 		log.Fatal(err)
 	}
+	if *update {
+		if err = updateCommand(root); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	session := filepath.Join(root, ".session")
 	guard, err := lock(filepath.Join(root, ".center.lock"))
 	if err != nil {
@@ -229,13 +307,17 @@ func main() {
 		log.Fatal("Cannot lock software center: ", err)
 	}
 	defer guard.Close()
-	listen, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		log.Fatal(err)
+	listen, token := resumed(resume)
+	reconnect := listen != nil
+	if !reconnect {
+		if listen, err = net.Listen("tcp4", "127.0.0.1:0"); err != nil {
+			log.Fatal(err)
+		}
+		secret := make([]byte, 32)
+		rand.Read(secret)
+		token = hex.EncodeToString(secret)
 	}
-	secret := make([]byte, 32)
-	rand.Read(secret)
-	c := center{store: Store(root), host: fmt.Sprintf("localhost:%d", listen.Addr().(*net.TCPAddr).Port), token: hex.EncodeToString(secret), heads: map[string]string{}, sites: map[string]*site{}, exit: make(chan struct{}, 1)}
+	c := center{store: Store(root), host: fmt.Sprintf("localhost:%d", listen.Addr().(*net.TCPAddr).Port), token: token, heads: map[string]string{}, sites: map[string]*site{}, exit: make(chan struct{}, 1)}
 	for _, a := range catalog {
 		if err = c.store.recover(a.ID); err != nil {
 			log.Print(err)
@@ -248,9 +330,41 @@ func main() {
 		log.Fatal(err)
 	}
 	defer os.Remove(session)
-	go openCenter(url, *noOpen)
+	if !reconnect {
+		go openCenter(url, *noOpen)
+	}
 	go func() { <-c.exit; time.Sleep(200 * time.Millisecond); srv.Close() }()
 	if err = srv.Serve(listen); err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
+	c.mu.Lock()
+	next := c.restart
+	c.mu.Unlock()
+	if next == "" {
+		return
+	}
+	guard.Close()
+	os.Remove(session)
+	env := append(os.Environ(), fmt.Sprintf("%s=%d:%s", resumeEnv, listen.Addr().(*net.TCPAddr).Port, c.token))
+	if err = restart(next, env); err != nil {
+		log.Fatal("Updated, but could not restart. Start the Software Center again: ", err)
+	}
+	os.Exit(0) // skip deferred cleanup: the new instance owns the session file now
+}
+
+const resumeEnv = "VARDIR_CENTER_RESUME"
+
+// resumed listens on the previous instance's port with its token, or returns nil.
+func resumed(handoff string) (net.Listener, string) {
+	port, token, ok := strings.Cut(handoff, ":")
+	if n, err := strconv.Atoi(port); !ok || err != nil || n < 1024 || n > 65535 || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(token) {
+		return nil, ""
+	}
+	for range 20 {
+		if l, err := net.Listen("tcp4", "127.0.0.1:"+port); err == nil {
+			return l, token
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return nil, ""
 }

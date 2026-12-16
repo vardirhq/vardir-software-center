@@ -1,8 +1,13 @@
-"""Create portable packages from a Linux or macOS build machine."""
+"""Create portable packages from a Linux or macOS build machine.
+
+Set VERSION (for example 1.2.3) to stamp a release build. Without it the
+executables report "dev" and do not update themselves.
+"""
 from pathlib import Path
 import hashlib
 import os
 import plistlib
+import re
 import shutil
 import subprocess
 import tarfile
@@ -13,11 +18,15 @@ ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
 NAME = "Vardir Software Center"
 SLUG = "vardir-software-center"
+VERSION = os.environ.get("VERSION", "").removeprefix("v") or "dev"
+if VERSION != "dev" and not re.fullmatch(r"\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?", VERSION):
+    raise SystemExit(f"VERSION must look like 1.2.3 or 1.2.3-rc.1, not {VERSION!r}")
+BUNDLE_VERSION = "0.0.0" if VERSION == "dev" else VERSION.split("-")[0]
 
 
 def package(system, arch, temp):
     target = temp / SLUG
-    flags = "-s -w"
+    flags = f"-s -w -X main.version={VERSION}"
     if system == "windows":
         target = target.with_suffix(".exe")
         flags += " -H=windowsgui"
@@ -29,7 +38,7 @@ def package(system, arch, temp):
             "CFBundleName": NAME, "CFBundleDisplayName": NAME,
             "CFBundleIdentifier": "no.vardir.software-center",
             "CFBundleExecutable": SLUG, "CFBundlePackageType": "APPL",
-            "CFBundleVersion": "1", "CFBundleShortVersionString": "0.1.0",
+            "CFBundleVersion": BUNDLE_VERSION, "CFBundleShortVersionString": BUNDLE_VERSION,
             "LSUIElement": True,
         }))
     subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-ldflags", flags,

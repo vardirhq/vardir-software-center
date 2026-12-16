@@ -21,7 +21,7 @@ func download(ctx context.Context, url string) (io.ReadCloser, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "Vardir-Software-Center/0.1")
+	req.Header.Set("User-Agent", "Vardir-Software-Center/"+version)
 	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := client.Do(req)
 	if err != nil {
