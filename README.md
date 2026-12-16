@@ -75,9 +75,10 @@ The palette, Vardir mark and project mockups come from [Vardir](https://github.c
 
 ## Releases
 
-The Release workflow tests, packages and publishes a GitHub release with the six archives, SHA256SUMS, generated notes and build provenance. Start it either way:
+The Release workflow tests and packages the center, then attaches the six archives, SHA256SUMS and build provenance to a GitHub release. Start it any of these ways:
 
-- push a version tag: `git tag v1.2.3 && git push origin v1.2.3`
-- or run **Actions → Release → Run workflow** with a version such as `1.2.3`. The workflow creates the tag at the selected commit.
+- publish a release with a tag such as `v1.2.3` on GitHub or in another client. The packages are added to it a few minutes later, and its title and notes are kept. The center does not offer the release until they are uploaded.
+- push a version tag: `git tag v1.2.3 && git push origin v1.2.3`. The workflow creates the release with generated notes.
+- run **Actions → Release → Run workflow** with a version such as `1.2.3`. The workflow creates the tag at the selected commit.
 
 Versions follow `MAJOR.MINOR.PATCH`. A suffix such as `1.2.3-rc.1` publishes a prerelease, which the built-in updater ignores.

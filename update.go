@@ -162,10 +162,8 @@ func checkSelf() (*Release, error) {
 			r.sums = a.URL
 		}
 	}
-	r.Available = newer(r.Version, version)
-	if r.Available && (r.archive == "" || r.sums == "") {
-		return nil, fmt.Errorf("release %s has no %s with checksums", r.Version, r.asset)
-	}
+	// A release published before CI attaches its packages is offered once they are uploaded.
+	r.Available = newer(r.Version, version) && r.archive != "" && r.sums != ""
 	return r, nil
 }
 
