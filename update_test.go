@@ -116,6 +116,10 @@ func TestSelfUpdate(t *testing.T) {
 		t.Fatal("left files behind", entries)
 	}
 
+	name = "not-yet-uploaded.zip"
+	if r, err = checkSelf(); err != nil || r.Available {
+		t.Fatal("offered a release without packages", r, err)
+	}
 	tag = "v1.0.0"
 	if r, err = checkSelf(); err != nil || r.Available {
 		t.Fatal(r, err)
