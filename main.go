@@ -93,7 +93,7 @@ func (c *center) state() any {
 		i.Admin = a.admin()
 		list = append(list, i)
 	}
-	return map[string]any{"apps": list, "platform": runtime.GOOS, "arch": runtime.GOARCH, "job": c.job, "root": c.store, "version": version, "settings": c.store.settings()}
+	return map[string]any{"apps": list, "platform": runtime.GOOS, "arch": runtime.GOARCH, "job": c.job, "root": c.store, "version": version, "settings": c.store.settings(), "selfInstalled": selfInstalled()}
 }
 func (c *center) run(a App, sha string) {
 	warning, err := c.store.install(a, sha, report{
@@ -185,6 +185,8 @@ func (c *center) action(q request) (any, error) {
 			c.store.checked()
 		}
 		return r, err
+	case "installself":
+		return true, installSelf(string(c.store))
 	case "autocheck":
 		if err := c.store.setAutoCheck(q.ID == "on"); err != nil {
 			return nil, err
@@ -312,6 +314,7 @@ func main() {
 	noOpen := flag.Bool("no-open", false, "print the private local URL without launching a browser")
 	data := flag.String("data", "", "managed installation directory")
 	update := flag.Bool("update", false, "update the Software Center to the latest release and exit")
+	install := flag.Bool("install", false, "copy the Software Center to ~/.local/bin, add it to the app menu and exit (Linux)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 	if *showVersion {
@@ -355,6 +358,19 @@ func main() {
 			log.Fatal(err)
 		}
 		return
+	}
+	if *install {
+		if err = installSelf(root); err != nil {
+			log.Fatal(err)
+		}
+		fmt.Printf("Installed %s. Open Vardir Software Center from your app menu.\n", selfPath())
+		return
+	}
+	if selfInstalled() {
+		// Keep the menu entry and icon current after an update.
+		if err = installSelf(root); err != nil {
+			log.Print(err)
+		}
 	}
 	session := filepath.Join(root, ".session")
 	guard, err := lock(filepath.Join(root, ".center.lock"))

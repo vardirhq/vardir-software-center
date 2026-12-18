@@ -8,7 +8,7 @@ Browse 50 Vardir projects and manage supported software in your own user account
 
 Download the archive for your OS and CPU from the [latest release](https://github.com/vardirhq/vardir-software-center/releases/latest). Use x64 for Intel or AMD, and arm64 for Apple Silicon or Windows/Linux on ARM. Verify the download against SHA256SUMS and extract the archive.
 
-- **Linux** — run `./vardir-software-center`. The executable is built with CGO disabled for distributions using either glibc or musl. A current kernel, CA certificates, a browser and normally `xdg-open` are needed. Use `-no-open` to print the private URL on a minimal system.
+- **Linux** — run `./vardir-software-center`. To open it without a terminal afterwards, select **Add to app menu** in the gear menu, or run `./vardir-software-center -install`. Either copies it to `~/.local/bin` and adds Vardir Software Center to your app menu. Updates replace that copy. The executable is built with CGO disabled for distributions using either glibc or musl. A current kernel, CA certificates, a browser and normally `xdg-open` are needed. Use `-no-open` to print the private URL on a minimal system.
 - **macOS** — open Vardir Software Center.app. The Go executable is in Contents/MacOS.
 - **Windows** — open vardir-software-center.exe.
 
