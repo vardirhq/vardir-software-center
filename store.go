@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -110,25 +111,81 @@ func (s Store) publish(a App, sha, stage string) error {
 	}
 	return nil
 }
-func (s Store) install(a App, sha string, log func(string)) error {
+
+// report tells the center what an install is doing. phase starts the next of
+// phases(a) steps; detail is the latest progress within it.
+type report struct {
+	phase, detail func(string)
+}
+
+// phases counts the phase calls install makes for a.
+func (s Store) phases(a App) int {
+	setup, _ := s.plan(a)
+	n := 3 + len(a.steps()) // download, unpack, steps, check and save
+	if a.integrated() {
+		n++ // menu entry or command
+	}
+	if a.admin() {
+		n++ // root-owned copy
+	}
+	for _, tc := range setup {
+		n += 2 // download, set up
+		if tc.id == "rust" {
+			n++ // rustup installs the toolchain
+		}
+	}
+	return n
+}
+
+func (s Store) install(a App, sha string, r report) (warning string, err error) {
 	work, err := os.MkdirTemp(string(s), ".build-")
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer os.RemoveAll(work)
-	log("Downloading " + a.Name + " at " + sha[:8])
-	if err = fetch(a, sha, work, log); err != nil {
-		return err
+	if err = s.provide(a, r); err != nil {
+		return "", err
+	}
+	r.phase("Downloading " + a.Name + " source at " + sha[:8])
+	if err = fetch(a, sha, work, r); err != nil {
+		return "", err
 	}
 	stage := filepath.Join(work, "ready")
 	if err = os.Mkdir(stage, 0700); err != nil {
-		return err
+		return "", err
 	}
-	if err = a.build(filepath.Join(work, "src"), filepath.Join(stage, "app"), log); err != nil {
-		return err
+	src, out := filepath.Join(work, "src"), filepath.Join(stage, "app")
+	if err = a.build(src, out, s.tools(), r); err != nil {
+		return "", err
 	}
-	log("Checking output and saving installation")
-	return s.publish(a, sha, stage)
+	r.phase("Checking output and saving installation")
+	if a.integrated() && !a.cli() {
+		if err = saveIcon(a, []string{src, out}, stage); err != nil {
+			return "", err
+		}
+	}
+	if err = s.publish(a, sha, stage); err != nil {
+		return "", err
+	}
+	// The app is installed; what follows only makes it easier to open.
+	var warnings []string
+	if a.integrated() {
+		where := "your applications"
+		if a.cli() {
+			where = "your commands"
+		}
+		r.phase("Adding " + a.Name + " to " + where)
+		if err = s.integrate(a); err != nil {
+			warnings = append(warnings, err.Error())
+		}
+	}
+	if a.admin() {
+		r.phase("Waiting for administrator approval to install " + a.Name + " for administrator use")
+		if err = s.installSystem(a); err != nil {
+			warnings = append(warnings, "Administrator setup: "+err.Error()+". Opening "+a.Name+" asks again.")
+		}
+	}
+	return strings.Join(warnings, " "), nil
 }
 func (s Store) remove(id, sha string) error {
 	r, err := s.installed(id)

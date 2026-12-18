@@ -11,6 +11,7 @@ const icons = {
   download: "M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",
   open: "M6 18 18 6M7 6h11v11",
   close: "M6 6l12 12M6 18 18 6",
+  check: "M5 12.5l4.5 4.5L19 7",
   prev: "M15 6l-6 6 6 6",
   next: "M9 6l6 6-6 6",
   search: "M17 17l4 4M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0",
@@ -229,6 +230,66 @@ function note(text = "", error = false, extra = "") {
         icon("close") +
         "</button>");
 }
+const clock = (ms) => {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+};
+// The banner for an install or update job: what, which step, how long, and
+// the latest line of output while it runs.
+function progress(j) {
+  const a = find(j.ID);
+  const name = j.Name || a?.Name || "Software Center";
+  const self = j.ID === selfID;
+  const done = !j.Running && !j.Error;
+  // Installs and center updates count steps; other jobs, such as opening an
+  // app as administrator, describe themselves in Status.
+  const build = self || j.Total > 0;
+  const title = !build
+    ? j.Status
+    : j.Running
+      ? (self ? "Updating " : a?.Installed ? "Updating " : "Installing ") + name
+      : j.Error
+        ? "Couldn’t " + (self ? "update " : "install ") + name
+        : j.Status;
+  const elapsed = j.Started ? clock(Date.now() - j.Started) : "";
+  const meta = j.Running
+    ? (j.Total ? "Step " + Math.max(j.Step, 1) + " of " + j.Total : "") +
+      (j.Total && elapsed ? " · " : "") +
+      elapsed
+    : done && elapsed
+      ? "Took " + elapsed
+      : "";
+  const phase = j.Error
+    ? j.Error.split("\n")[0]
+    : j.Running && build
+      ? j.Status
+      : j.Detail;
+  const finished = j.Running ? Math.max(j.Step - 1, 0) : j.Total;
+  const track = j.Error
+    ? ""
+    : j.Total
+      ? `<div class="track"><div class="fill" style="width:${(finished / j.Total) * 100}%"></div>${j.Running ? `<div class="current" style="left:${(finished / j.Total) * 100}%;width:${100 / j.Total}%"></div>` : ""}</div>`
+      : j.Running
+        ? '<div class="track"><div class="loader"></div></div>'
+        : "";
+  const actions = j.Running
+    ? ""
+    : (j.Error
+        ? '<button class="ghost" data-failure>Show error</button>'
+        : a && a.Installed
+          ? `<button class="ghost" data-launch="${a.ID}">${a.Kind.endsWith("CLI") ? "Usage" : "Open"}</button>`
+          : "") +
+      '<button aria-label="Dismiss" data-dismiss>' +
+      icon("close") +
+      "</button>";
+  const n = $("notice");
+  n.hidden = false;
+  n.className = "progress" + (j.Error ? " error" : done ? " done" : "");
+  n.innerHTML = `<div class="thumb">${self || !a ? '<img src="mark.svg" alt="">' : art(a)}</div>
+ <div class="text"><div class="line"><strong>${done ? icon("check") : ""}${escapeText(title)}</strong><span class="meta">${meta}</span></div>
+ ${phase ? `<div class="phase">${escapeText(phase)}</div>` : ""}${j.Running ? `<div class="detail">${escapeText(j.Detail || " ")}</div>` : ""}</div>
+ ${actions ? '<div class="actions">' + actions + "</div>" : ""}${track}`;
+}
 function modal(title, body) {
   dialog.innerHTML =
     '<button class="close" aria-label="Close" data-close>' +
@@ -250,9 +311,10 @@ function failure(e) {
 function details(a) {
   const r = a.Installed;
   const missing = a.Missing?.length
-    ? "Missing from PATH — " + a.Missing.join(", ")
+    ? "Missing — " + a.Missing.join(", ")
     : "";
   const command = a.Kind === "Node CLI" ? "node " : "";
+  const setup = setupNote(a);
   const extra =
     a.Kind === "Tauri"
       ? "Requires Tauri 2 development libraries for your system."
@@ -266,8 +328,16 @@ function details(a) {
       a.Path +
       '"'
     : a.Path;
+  const where = a.Command
+    ? `<p>Run <code>${escapeText(a.Command)}</code> in a terminal.${a.CommandOnPath ? "" : " ~/.local/bin is not on your PATH yet. Add it to run the command by name, or use the full path:"}</p>`
+    : a.Menu
+      ? "<p>Open it from your app menu or from here.</p>"
+      : "";
   const meta = r
-    ? `<p>Installed ${r.Date.slice(0, 10)} · ${size(r.Size)} · ${r.SHA.slice(0, 8)}</p><code>${escapeText(path)}</code>`
+    ? `<p>Installed ${r.Date.slice(0, 10)} · ${size(r.Size)} · ${r.SHA.slice(0, 8)}</p>${where}<code>${escapeText(path)}</code>`
+    : "";
+  const admin = a.Admin
+    ? "<p>Runs as administrator. Installing, opening, updating and removing ask for your password.</p>"
     : "";
   const guides = {
     node: "https://nodejs.org/en/download",
@@ -275,6 +345,8 @@ function details(a) {
     cargo: "https://rustup.rs/",
     rustc: "https://rustup.rs/",
     bun: "https://bun.sh/",
+    "pkg-config": "https://v2.tauri.app/start/prerequisites/#linux",
+    "webkit2gtk-4.1": "https://v2.tauri.app/start/prerequisites/#linux",
   };
   const links = [...new Set((a.Missing || []).map((t) => guides[t]))]
     .map(
@@ -287,7 +359,7 @@ function details(a) {
     )
     .join(" · ");
   const tools = a.Supported
-    ? `<p>${a.Tools.length ? "Build tools · " + a.Tools.join(", ") : "Runs locally in your browser. No build tools needed."}</p>${missing ? '<p class="error">' + missing + "</p><p>" + links + "</p>" : ""}`
+    ? `<p>${a.Tools.length ? "Build tools · " + a.Tools.join(", ") : "Runs locally in your browser. No build tools needed."}</p>${setup}${missing ? '<p class="error">' + escapeText(missing) + "</p>" + (a.Hint ? "<p>Install it with your package manager, then reopen this:</p><pre>" + escapeText(a.Hint) + "</pre>" : "") + "<p>" + links + "</p>" : ""}`
     : "<p>" +
       (a.Platform && a.Platform !== system
         ? "Designed for " + platform(a.Platform) + ". "
@@ -295,7 +367,7 @@ function details(a) {
       "This project is available through its repository.</p>";
   modal(
     a.Name,
-    `<div class="art">${art(a)}</div><div class="tag">${a.Category} · ${a.Kind}</div><p>${a.Summary}</p>${tools}${extra ? "<p>" + extra + "</p>" : ""}${meta}
+    `<div class="art">${art(a)}</div><div class="tag">${a.Category} · ${a.Kind}</div><p>${a.Summary}</p>${tools}${extra ? "<p>" + extra + "</p>" : ""}${admin}${meta}
  <div class="row">${a.Supported && (!missing || (r && !updated(a))) && (!r || !a.Kind.endsWith("CLI") || updated(a)) ? action(a) : ""}${r && updated(a) && !a.Kind.endsWith("CLI") ? '<button class="secondary" data-launch="' + a.ID + '">Open</button>' : ""}<a class="secondary" rel="noreferrer" target="_blank" href="${project(a.ID)}">GitHub ↗</a>
  ${r ? '<button class="danger" data-remove="' + a.ID + '">Remove</button>' : ""}</div>`,
   );
@@ -321,6 +393,11 @@ async function launch(a) {
   if (a.Kind.endsWith("CLI")) return details(a);
   const url = await api("launch", a.ID);
   dialog.close();
+  // Opening as administrator runs as a job while the password prompt is open.
+  if (url && typeof url === "object") {
+    job = url;
+    return watch();
+  }
   if (url)
     modal(
       a.Name + " is ready",
@@ -359,7 +436,7 @@ async function prepare(a) {
   a.Latest = sha;
   const verb = a.Installed ? "Update" : "Install";
   const steps = a.Steps?.length
-    ? `<p>This runs build scripts and dependencies with your user permissions. Only continue if you trust the source. Compilers and platform libraries may also be required.</p><pre>${a.Steps.map(escapeText).join("\n")}</pre>`
+    ? `<p>This runs build scripts and dependencies with your user permissions. Only continue if you trust the source. Compilers and platform libraries may also be required.</p><pre>${a.Steps.map(escapeText).join("\n")}</pre>${setupNote(a)}`
     : "<p>This downloads the web app into your local library. It runs in a separate browser tab.</p>";
   modal(
     verb + " " + a.Name + "?",
@@ -368,12 +445,25 @@ async function prepare(a) {
  <div class="row"><button class="primary" data-confirm="${a.ID}" data-sha="${sha}">${a.Steps?.length ? "Build and " + verb.toLowerCase() : verb}</button><button class="secondary" data-close>Cancel</button></div>`,
   );
 }
+// Build tools missing from PATH that the center downloads into its library.
+function setupNote(a) {
+  if (!a.Setup?.length) return "";
+  return (
+    "<p>Not found on PATH, so the center first downloads " +
+    a.Setup.map(escapeText).join(" and ") +
+    " into its library. This does not change your system or PATH." +
+    (a.Setup.some((s) => s.startsWith("Rust"))
+      ? " Rust needs about 1 GiB and a C linker."
+      : "") +
+    "</p>"
+  );
+}
 const selfID = "software-center";
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 async function watch() {
   while (job.Running) {
     busy = true;
-    note(job.Status);
+    progress(job);
     await sleep(650);
     try {
       job = await api("job");
@@ -386,7 +476,7 @@ async function watch() {
   const finished = job;
   if (finished.ID === selfID && !finished.Error) return reconnect();
   await refresh();
-  note(finished.Status, !!finished.Error);
+  progress(finished);
   if (finished.Error) failure(Error(finished.Error));
 }
 async function reconnect() {
@@ -496,6 +586,7 @@ document.addEventListener("click", async (event) => {
     }
     if (d.close !== undefined) dialog.close();
     if (d.dismiss !== undefined) note();
+    if (d.failure !== undefined) failure(Error(job.Error));
     if (d.info) details(find(d.info));
     if (d.action) await prepare(find(d.action));
     if (d.launch) await launch(find(d.launch));
@@ -528,6 +619,8 @@ document.addEventListener("click", async (event) => {
     }
     if (d.delete) {
       const a = find(d.delete);
+      button.disabled = true;
+      if (a.Admin) note("Waiting for administrator approval to remove " + a.Name + "…");
       await api("remove", a.ID, a.Installed.SHA);
       dialog.close();
       await refresh();
@@ -591,7 +684,7 @@ refresh()
     for (const category of [...new Set(apps.map((a) => a.Category))].sort())
       $("category").add(new Option(category, category));
     if (busy) watch().catch(failure);
-    else if (job.Error) note(job.Error, true);
+    else if (job.Error) progress(job);
     else if (
       settings.AutoCheck &&
       !(Date.now() - Date.parse(settings.LastCheck) < week)

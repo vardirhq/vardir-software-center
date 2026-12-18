@@ -25,8 +25,11 @@ import (
 var assets embed.FS
 
 type job struct {
-	ID, Status, Error string
-	Running           bool
+	ID, Name, Status, Error string
+	Detail                  string // latest output or download progress
+	Step, Total             int    // phases done; Total is 0 when unknown
+	Started                 int64  // Unix milliseconds
+	Running                 bool
 }
 type center struct {
 	mu          sync.Mutex
@@ -48,6 +51,11 @@ type item struct {
 	Installed                *Receipt
 	Supported                bool
 	Tools, Missing, Steps    []string
+	Setup                    []string // toolchains downloaded before the build
+	Hint                     string   // command that installs missing system libraries
+	Admin                    bool     // opens as administrator through pkexec
+	Menu, Command            string   // menu entry file and command name, once added
+	CommandOnPath            bool
 	Latest, Error, Path, Art string
 }
 type request struct{ Action, ID, SHA string }
@@ -55,7 +63,14 @@ type request struct{ Action, ID, SHA string }
 func (c *center) state() any {
 	var list []item
 	for _, a := range catalog {
-		i := item{App: a, Supported: a.supported(), Tools: a.tools(), Missing: a.missing(), Latest: c.heads[a.ID]}
+		setup, missing := c.store.plan(a)
+		i := item{App: a, Supported: a.supported(), Tools: a.tools(), Missing: missing, Latest: c.heads[a.ID]}
+		if libs := missingLibraries(a); len(libs) > 0 {
+			i.Hint = installHint(libs)
+		}
+		for _, tc := range setup {
+			i.Setup = append(i.Setup, tc.name+" from "+tc.site)
+		}
 		for _, s := range a.steps() {
 			i.Steps = append(i.Steps, strings.Join(s.args, " "))
 		}
@@ -68,26 +83,44 @@ func (c *center) state() any {
 		} else if r != nil {
 			i.Installed = r
 			i.Path = c.store.entry(a)
+			if a.integrated() && a.cli() && fileExists(a.commandFile()) {
+				i.Command = a.command()
+				i.CommandOnPath = onPath(filepath.Dir(a.commandFile()))
+			} else if a.integrated() && fileExists(a.desktopFile()) {
+				i.Menu = a.desktopFile()
+			}
 		}
+		i.Admin = a.admin()
 		list = append(list, i)
 	}
 	return map[string]any{"apps": list, "platform": runtime.GOOS, "arch": runtime.GOARCH, "job": c.job, "root": c.store, "version": version, "settings": c.store.settings()}
 }
 func (c *center) run(a App, sha string) {
-	err := c.store.install(a, sha, func(status string) {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		c.job.Status = status
+	warning, err := c.store.install(a, sha, report{
+		phase: func(status string) {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.job.Step++
+			c.job.Status, c.job.Detail = status, ""
+		},
+		detail: func(text string) {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.job.Detail = text
+		},
 	})
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.job.Running = false
+	c.job.Detail = ""
 	if err != nil {
 		c.job.Error = err.Error()
 		c.job.Status = "Install failed"
 		return
 	}
+	c.job.Step = c.job.Total
 	c.job.Status = a.Name + " installed"
+	c.job.Detail = warning
 }
 
 const selfID = "software-center"
@@ -169,7 +202,7 @@ func (c *center) action(q request) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		c.job = job{ID: selfID, Running: true, Status: "Preparing update"}
+		c.job = job{ID: selfID, Name: "Software Center " + r.Version, Running: true, Status: "Preparing update", Started: time.Now().UnixMilli()}
 		go c.selfUpdate(r, path, bundle)
 		return c.job, nil
 	}
@@ -200,19 +233,34 @@ func (c *center) action(q request) (any, error) {
 		if !commit.MatchString(q.SHA) || q.SHA != c.heads[a.ID] {
 			return nil, fmt.Errorf("check the latest revision before installing")
 		}
-		if missing := a.missing(); len(missing) > 0 {
-			return nil, fmt.Errorf("missing tools: %s", strings.Join(missing, ", "))
+		if _, missing := c.store.plan(a); len(missing) > 0 {
+			return nil, fmt.Errorf("missing requirements: %s", strings.Join(missing, ", "))
 		}
 		if _, err := c.store.installed(a.ID); err != nil {
 			return nil, err
 		}
 		c.closeWeb(a.ID)
-		c.job = job{ID: a.ID, Running: true, Status: "Preparing"}
+		c.job = job{ID: a.ID, Name: a.Name, Running: true, Status: "Preparing", Total: c.store.phases(a), Started: time.Now().UnixMilli()}
 		go c.run(a, q.SHA)
 		return c.job, nil
 	case "remove":
 		c.closeWeb(a.ID)
-		return true, c.store.remove(a.ID, q.SHA)
+		if a.admin() {
+			// Waits for the password prompt without blocking the center.
+			c.job = job{ID: a.ID, Name: a.Name, Running: true, Status: "Waiting for administrator approval to remove " + a.Name}
+			c.mu.Unlock()
+			err := c.store.removeSystem(a)
+			c.mu.Lock()
+			c.job = job{}
+			if err != nil {
+				return nil, fmt.Errorf("could not remove the administrator copy: %w", err)
+			}
+		}
+		if err := c.store.remove(a.ID, q.SHA); err != nil {
+			return nil, err
+		}
+		c.store.unintegrate(a)
+		return true, nil
 	case "launch":
 		return c.launch(a)
 	}
@@ -337,6 +385,12 @@ func main() {
 	for _, a := range catalog {
 		if err = c.store.recover(a.ID); err != nil {
 			log.Print(err)
+		}
+		// Apps installed by earlier versions get menu entries and commands too.
+		if r, _ := c.store.installed(a.ID); r != nil {
+			if err = c.store.integrate(a); err != nil {
+				log.Print(err)
+			}
 		}
 	}
 	url := "http://" + c.host + "/#" + c.token

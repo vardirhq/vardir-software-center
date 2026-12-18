@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 )
@@ -85,15 +86,6 @@ func (a App) tools() []string {
 	}
 	return []string{}
 }
-func (a App) missing() []string {
-	var missing []string
-	for _, t := range a.tools() {
-		if _, err := exec.LookPath(t); err != nil {
-			missing = append(missing, t)
-		}
-	}
-	return missing
-}
 func exe(name string) string {
 	if runtime.GOOS == "windows" {
 		return name + ".exe"
@@ -157,7 +149,7 @@ func (a App) steps() []step {
 	return steps
 }
 
-func (a App) build(src, out string, log func(string)) error {
+func (a App) build(src, out string, t tools, r report) error {
 	// Electron is a devDependency even though its runtime is required after pruning.
 	runtimeDir := filepath.Join(src, "node_modules", "electron", "dist")
 	saved := filepath.Join(filepath.Dir(src), "electron-runtime")
@@ -168,18 +160,22 @@ func (a App) build(src, out string, log func(string)) error {
 				return fmt.Errorf("missing Electron runtime: %w", err)
 			}
 		}
-		log("Running " + strings.Join(s.args, " "))
-		cmd := exec.Command(s.args[0], s.args[1:]...)
-		if runtime.GOOS == "windows" && s.args[0] == "npm" {
+		r.phase("Running " + strings.Join(s.args, " "))
+		path, err := t.look(s.args[0])
+		if err != nil {
+			return err
+		}
+		cmd := exec.Command(path, s.args[1:]...)
+		if runtime.GOOS == "windows" && strings.HasSuffix(strings.ToLower(path), ".cmd") {
 			// All arguments are constants in steps(), never repository or UI input.
-			cmd = exec.Command("cmd.exe", append([]string{"/d", "/c", "npm.cmd"}, s.args[1:]...)...)
+			cmd = exec.Command("cmd.exe", append([]string{"/d", "/c", path}, s.args[1:]...)...)
 		}
 		cmd.Dir = filepath.Join(src, s.dir)
-		cmd.Env = append(os.Environ(), "CARGO_TARGET_DIR="+filepath.Join(src, "target"), "GIT_TERMINAL_PROMPT=0")
+		cmd.Env = append(t.environ(), "CARGO_TARGET_DIR="+filepath.Join(src, "target"), "GIT_TERMINAL_PROMPT=0")
 		if a.Kind == "Electron" && os.Getenv("ELECTRON_GET_USE_PROXY") == "" && os.Getenv("HTTPS_PROXY") != "" {
 			cmd.Env = append(cmd.Env, "ELECTRON_GET_USE_PROXY=1", "GLOBAL_AGENT_HTTPS_PROXY="+os.Getenv("HTTPS_PROXY"), "GLOBAL_AGENT_HTTP_PROXY="+os.Getenv("HTTP_PROXY"))
 		}
-		tail := &buildLog{}
+		tail := &buildLog{line: r.detail}
 		cmd.Stdout = tail
 		cmd.Stderr = tail
 		if err := cmd.Run(); err != nil {
@@ -208,9 +204,28 @@ func (a App) build(src, out string, log func(string)) error {
 	return fmt.Errorf("no managed build for %s", a.Name)
 }
 
-type buildLog struct{ data []byte }
+// buildLog keeps the end of a command's output for error messages and shows
+// its latest line while it runs.
+type buildLog struct {
+	data []byte
+	line func(string)
+}
+
+var escapes = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
 
 func (l *buildLog) Write(p []byte) (int, error) {
+	if l.line != nil {
+		lines := strings.FieldsFunc(escapes.ReplaceAllString(string(p), ""), func(r rune) bool { return r == '\n' || r == '\r' })
+		for i := len(lines) - 1; i >= 0; i-- {
+			if text := strings.TrimSpace(lines[i]); text != "" {
+				if len(text) > 240 {
+					text = text[:240]
+				}
+				l.line(strings.ToValidUTF8(text, ""))
+				break
+			}
+		}
+	}
 	l.data = append(l.data, p...)
 	if len(l.data) > 4096 {
 		l.data = l.data[len(l.data)-4096:]

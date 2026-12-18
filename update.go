@@ -89,7 +89,7 @@ func get(ctx context.Context, raw string, limit int64, w io.Writer) (int64, erro
 	req.Header.Set("User-Agent", "Vardir-Software-Center/"+version)
 	res, err := updateClient.Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("GitHub connection failed: %w", err)
+		return 0, fmt.Errorf("connection failed: %w", err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode == 403 || res.StatusCode == 429 {
