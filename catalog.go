@@ -68,8 +68,11 @@ var catalog = []App{
 	{"sindri-engine-old", "Sindri Engine Classic", "Development", "Explore the earlier version of the Rust game engine.", "Project", "", ""},
 }
 
+// compatible reports whether a runs on this OS at all, recipe or not.
+func (a App) compatible() bool { return a.Platform == "" || a.Platform == runtime.GOOS }
+
 func (a App) supported() bool {
-	return a.Kind != "Project" && (a.Platform == "" || a.Platform == runtime.GOOS)
+	return a.Kind != "Project" && a.compatible()
 }
 func (a App) web() bool { return a.Kind == "Web" || strings.HasSuffix(a.Kind, " web") }
 func (a App) cli() bool { return strings.HasSuffix(a.Kind, "CLI") }

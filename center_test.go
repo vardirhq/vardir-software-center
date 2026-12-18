@@ -225,3 +225,20 @@ func TestLock(t *testing.T) {
 		t.Fatal("acquired duplicate lock")
 	}
 }
+
+func TestIncompatibleHidden(t *testing.T) {
+	c := testCenter(t)
+	apps := c.state().(map[string]any)["apps"].([]item)
+	shown := map[string]bool{}
+	for _, i := range apps {
+		shown[i.ID] = true
+	}
+	for _, a := range catalog {
+		if shown[a.ID] != a.compatible() {
+			t.Fatal(a.ID, a.Platform)
+		}
+	}
+	if shown["varde"] {
+		t.Fatal("Android app shown")
+	}
+}

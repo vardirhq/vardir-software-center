@@ -63,6 +63,9 @@ type request struct{ Action, ID, SHA string }
 func (c *center) state() any {
 	var list []item
 	for _, a := range catalog {
+		if !a.compatible() {
+			continue // Android apps, or Linux-only apps elsewhere
+		}
 		setup, missing := c.store.plan(a)
 		i := item{App: a, Supported: a.supported(), Tools: a.tools(), Missing: missing, Latest: c.heads[a.ID]}
 		if libs := missingLibraries(a); len(libs) > 0 {

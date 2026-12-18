@@ -1,6 +1,6 @@
 # Vardir Software Center
 
-Browse 50 Vardir projects and manage supported software in your own user account. The center is a small Go executable with an embedded catalog, fonts and interface. It opens a private local page in your default browser. It needs no account, background system service, Node runtime or Git installation of its own.
+Browse the Vardir projects that run on your system and manage supported software in your own user account. The center is a small Go executable with an embedded catalog, fonts and interface. It opens a private local page in your default browser. It needs no account, background system service, Node runtime or Git installation of its own.
 
 ![Discover view captured from the running Software Center](docs/discover.png)
 
