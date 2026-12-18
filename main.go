@@ -53,6 +53,9 @@ type item struct {
 	Tools, Missing, Steps    []string
 	Setup                    []string // toolchains downloaded before the build
 	Hint                     string   // command that installs missing system libraries
+	Admin                    bool     // opens as administrator through pkexec
+	Menu, Command            string   // menu entry file and command name, once added
+	CommandOnPath            bool
 	Latest, Error, Path, Art string
 }
 type request struct{ Action, ID, SHA string }
@@ -80,13 +83,20 @@ func (c *center) state() any {
 		} else if r != nil {
 			i.Installed = r
 			i.Path = c.store.entry(a)
+			if a.integrated() && a.cli() && fileExists(a.commandFile()) {
+				i.Command = a.command()
+				i.CommandOnPath = onPath(filepath.Dir(a.commandFile()))
+			} else if a.integrated() && fileExists(a.desktopFile()) {
+				i.Menu = a.desktopFile()
+			}
 		}
+		i.Admin = a.admin()
 		list = append(list, i)
 	}
 	return map[string]any{"apps": list, "platform": runtime.GOOS, "arch": runtime.GOARCH, "job": c.job, "root": c.store, "version": version, "settings": c.store.settings()}
 }
 func (c *center) run(a App, sha string) {
-	err := c.store.install(a, sha, report{
+	warning, err := c.store.install(a, sha, report{
 		phase: func(status string) {
 			c.mu.Lock()
 			defer c.mu.Unlock()
@@ -110,6 +120,7 @@ func (c *center) run(a App, sha string) {
 	}
 	c.job.Step = c.job.Total
 	c.job.Status = a.Name + " installed"
+	c.job.Detail = warning
 }
 
 const selfID = "software-center"
@@ -234,7 +245,22 @@ func (c *center) action(q request) (any, error) {
 		return c.job, nil
 	case "remove":
 		c.closeWeb(a.ID)
-		return true, c.store.remove(a.ID, q.SHA)
+		if a.admin() {
+			// Waits for the password prompt without blocking the center.
+			c.job = job{ID: a.ID, Name: a.Name, Running: true, Status: "Waiting for administrator approval to remove " + a.Name}
+			c.mu.Unlock()
+			err := c.store.removeSystem(a)
+			c.mu.Lock()
+			c.job = job{}
+			if err != nil {
+				return nil, fmt.Errorf("could not remove the administrator copy: %w", err)
+			}
+		}
+		if err := c.store.remove(a.ID, q.SHA); err != nil {
+			return nil, err
+		}
+		c.store.unintegrate(a)
+		return true, nil
 	case "launch":
 		return c.launch(a)
 	}
@@ -359,6 +385,12 @@ func main() {
 	for _, a := range catalog {
 		if err = c.store.recover(a.ID); err != nil {
 			log.Print(err)
+		}
+		// Apps installed by earlier versions get menu entries and commands too.
+		if r, _ := c.store.installed(a.ID); r != nil {
+			if err = c.store.integrate(a); err != nil {
+				log.Print(err)
+			}
 		}
 	}
 	url := "http://" + c.host + "/#" + c.token

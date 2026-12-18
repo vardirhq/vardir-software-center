@@ -241,11 +241,16 @@ function progress(j) {
   const name = j.Name || a?.Name || "Software Center";
   const self = j.ID === selfID;
   const done = !j.Running && !j.Error;
-  const title = j.Running
-    ? (self ? "Updating " : a?.Installed ? "Updating " : "Installing ") + name
-    : j.Error
-      ? "Couldn’t " + (self ? "update " : "install ") + name
-      : j.Status;
+  // Installs and center updates count steps; other jobs, such as opening an
+  // app as administrator, describe themselves in Status.
+  const build = self || j.Total > 0;
+  const title = !build
+    ? j.Status
+    : j.Running
+      ? (self ? "Updating " : a?.Installed ? "Updating " : "Installing ") + name
+      : j.Error
+        ? "Couldn’t " + (self ? "update " : "install ") + name
+        : j.Status;
   const elapsed = j.Started ? clock(Date.now() - j.Started) : "";
   const meta = j.Running
     ? (j.Total ? "Step " + Math.max(j.Step, 1) + " of " + j.Total : "") +
@@ -254,7 +259,11 @@ function progress(j) {
     : done && elapsed
       ? "Took " + elapsed
       : "";
-  const phase = j.Error ? j.Error.split("\n")[0] : j.Running ? j.Status : "";
+  const phase = j.Error
+    ? j.Error.split("\n")[0]
+    : j.Running && build
+      ? j.Status
+      : j.Detail;
   const finished = j.Running ? Math.max(j.Step - 1, 0) : j.Total;
   const track = j.Error
     ? ""
@@ -319,8 +328,16 @@ function details(a) {
       a.Path +
       '"'
     : a.Path;
+  const where = a.Command
+    ? `<p>Run <code>${escapeText(a.Command)}</code> in a terminal.${a.CommandOnPath ? "" : " ~/.local/bin is not on your PATH yet. Add it to run the command by name, or use the full path:"}</p>`
+    : a.Menu
+      ? "<p>Open it from your app menu or from here.</p>"
+      : "";
   const meta = r
-    ? `<p>Installed ${r.Date.slice(0, 10)} · ${size(r.Size)} · ${r.SHA.slice(0, 8)}</p><code>${escapeText(path)}</code>`
+    ? `<p>Installed ${r.Date.slice(0, 10)} · ${size(r.Size)} · ${r.SHA.slice(0, 8)}</p>${where}<code>${escapeText(path)}</code>`
+    : "";
+  const admin = a.Admin
+    ? "<p>Runs as administrator. Installing, opening, updating and removing ask for your password.</p>"
     : "";
   const guides = {
     node: "https://nodejs.org/en/download",
@@ -350,7 +367,7 @@ function details(a) {
       "This project is available through its repository.</p>";
   modal(
     a.Name,
-    `<div class="art">${art(a)}</div><div class="tag">${a.Category} · ${a.Kind}</div><p>${a.Summary}</p>${tools}${extra ? "<p>" + extra + "</p>" : ""}${meta}
+    `<div class="art">${art(a)}</div><div class="tag">${a.Category} · ${a.Kind}</div><p>${a.Summary}</p>${tools}${extra ? "<p>" + extra + "</p>" : ""}${admin}${meta}
  <div class="row">${a.Supported && (!missing || (r && !updated(a))) && (!r || !a.Kind.endsWith("CLI") || updated(a)) ? action(a) : ""}${r && updated(a) && !a.Kind.endsWith("CLI") ? '<button class="secondary" data-launch="' + a.ID + '">Open</button>' : ""}<a class="secondary" rel="noreferrer" target="_blank" href="${project(a.ID)}">GitHub ↗</a>
  ${r ? '<button class="danger" data-remove="' + a.ID + '">Remove</button>' : ""}</div>`,
   );
@@ -376,6 +393,11 @@ async function launch(a) {
   if (a.Kind.endsWith("CLI")) return details(a);
   const url = await api("launch", a.ID);
   dialog.close();
+  // Opening as administrator runs as a job while the password prompt is open.
+  if (url && typeof url === "object") {
+    job = url;
+    return watch();
+  }
   if (url)
     modal(
       a.Name + " is ready",
@@ -597,6 +619,8 @@ document.addEventListener("click", async (event) => {
     }
     if (d.delete) {
       const a = find(d.delete);
+      button.disabled = true;
+      if (a.Admin) note("Waiting for administrator approval to remove " + a.Name + "…");
       await api("remove", a.ID, a.Installed.SHA);
       dialog.close();
       await refresh();
