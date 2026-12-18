@@ -83,10 +83,11 @@ func latest(id string) (string, error) {
 	return "", fmt.Errorf("invalid commit response for %s", id)
 }
 
-func fetch(a App, sha, work string, r report) error {
+// fetch downloads vardirhq/repo at sha and unpacks it into dest.
+func fetch(repo, sha, work, dest string, r report) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	stream, err := download(ctx, "https://codeload.github.com/vardirhq/"+a.ID+"/zip/"+sha)
+	stream, err := download(ctx, "https://codeload.github.com/vardirhq/"+repo+"/zip/"+sha)
 	if err != nil {
 		return err
 	}
@@ -112,7 +113,7 @@ func fetch(a App, sha, work string, r report) error {
 	if z.Comment != sha {
 		return fmt.Errorf("archive revision does not match the confirmed commit")
 	}
-	return extract(z.File, a.ID+"-"+sha+"/", filepath.Join(work, "src"))
+	return extract(z.File, repo+"-"+sha+"/", dest)
 }
 
 func extract(files []*zip.File, prefix, dir string) error {

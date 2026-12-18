@@ -128,6 +128,9 @@ func (s Store) phases(a App) int {
 	if a.admin() {
 		n++ // root-owned copy
 	}
+	if a.Kind == "Sindri game" {
+		n += 2 // download and unpack the engine
+	}
 	for _, tc := range setup {
 		n += 2 // download, set up
 		if tc.id == "rust" {
@@ -147,8 +150,20 @@ func (s Store) install(a App, sha string, r report) (warning string, err error) 
 		return "", err
 	}
 	r.phase("Downloading " + a.Name + " source at " + sha[:8])
-	if err = fetch(a, sha, work, r); err != nil {
+	if err = fetch(a.ID, sha, work, filepath.Join(work, "src"), r); err != nil {
 		return "", err
+	}
+	if a.Kind == "Sindri game" {
+		// A game builds against the engine commit it pins.
+		data, err := os.ReadFile(filepath.Join(work, "src", ".sindri-engine"))
+		pin := strings.TrimSpace(string(data))
+		if err != nil || !commit.MatchString(pin) {
+			return "", fmt.Errorf("%s does not pin a Sindri engine commit in .sindri-engine", a.Name)
+		}
+		r.phase("Downloading Sindri engine at " + pin[:8])
+		if err = fetch("sindri-engine", pin, work, filepath.Join(work, "engine"), r); err != nil {
+			return "", err
+		}
 	}
 	stage := filepath.Join(work, "ready")
 	if err = os.Mkdir(stage, 0700); err != nil {

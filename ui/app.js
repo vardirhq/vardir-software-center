@@ -314,7 +314,7 @@ function details(a) {
   const missing = a.Missing?.length
     ? "Missing — " + a.Missing.join(", ")
     : "";
-  const command = a.Kind === "Node CLI" ? "node " : "";
+  const command = a.Kind === "Node CLI" || a.Kind === "pnpm CLI" ? "node " : "";
   const setup = setupNote(a);
   const extra =
     a.Kind === "Tauri"

@@ -73,6 +73,11 @@ func (c *center) webURL(a App) (string, error) {
 			return
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if recipes[a.ID].isolated {
+			// What the app's own service worker would add on a static host.
+			w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+			w.Header().Set("Cross-Origin-Embedder-Policy", "require-corp")
+		}
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Header.Get("Service-Worker") != "" {
 			http.Error(w, "Service workers disabled for managed apps", 403)
@@ -105,10 +110,9 @@ func (c *center) launch(a App) (any, error) {
 	if a.admin() {
 		return c.launchAdmin(a), nil
 	}
-	cmd := exec.Command(path)
+	cmd := exec.Command(path, a.args(c.store.path(a.ID))...)
 	if a.Kind == "Electron" {
 		cmd.Dir = filepath.Join(c.store.path(a.ID), "app")
-		cmd.Args = append(cmd.Args, ".")
 		if a.ID == "dream-pixel-editor" {
 			cmd.Env = append(os.Environ(), "ELECTRON_IS_DEV=0")
 		}

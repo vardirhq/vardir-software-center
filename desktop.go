@@ -50,7 +50,7 @@ func xdgDir(env string, fallback ...string) string {
 
 // command is the name a command-line tool gets in ~/.local/bin.
 func (a App) command() string {
-	if a.Kind == "Node CLI" {
+	if a.node() {
 		return a.ID
 	}
 	return filepath.Base(a.Binary)
@@ -94,14 +94,18 @@ func (s Store) launchScript(a App, t tools) string {
 			b.WriteString("export ELECTRON_IS_DEV=0\n")
 		}
 		fmt.Fprintf(b, "exec %s . \"$@\"\n", shellQuote(entry))
-	case a.Kind == "Node CLI":
+	case a.node():
 		node, err := t.look("node")
 		if err != nil {
 			node = "node"
 		}
 		fmt.Fprintf(b, "exec %s %s \"$@\"\n", shellQuote(node), shellQuote(entry))
 	default:
-		fmt.Fprintf(b, "exec %s \"$@\"\n", shellQuote(entry))
+		b.WriteString("exec " + shellQuote(entry))
+		for _, arg := range a.args(s.path(a.ID)) {
+			b.WriteString(" " + shellQuote(arg))
+		}
+		b.WriteString(" \"$@\"\n")
 	}
 	return b.String()
 }
