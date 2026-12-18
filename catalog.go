@@ -38,7 +38,7 @@ var catalog = []App{
 	{"edda", "Edda", "Development", "Design terminal layouts visually and export text, Markdown or starter code.", "Bun web", "", ""},
 	{"generic-encrypted-sync-hub", "GESH", "Development", "Host an encrypted synchronization relay from the command line.", "CLI", "", "gesh-server"},
 	{"sky-linux", "Sky Linux", "Utilities", "Access Telia Sky and other supported cloud storage accounts on Linux.", "Project", "linux", ""},
-	{"nuvibe-music-player", "Nuvibe", "Creative", "Play and organize your music library on the desktop.", "Project", "", ""},
+	{"nuvibe-music-player", "Nuvibe", "Creative", "Play and organize your music library on the desktop.", "Electron", "", ""},
 	{"borough", "Borough", "Games", "Build a little city at your own pace in this Sindri game.", "Project", "", ""},
 	{"deploid", "Deploid", "Development", "Package a web app as a native Android application.", "Project", "", ""},
 	{"friskr", "Friskr", "Mobile", "Track pantry supplies and expiry dates with barcode scanning.", "Project", "android", ""},
@@ -56,7 +56,7 @@ var catalog = []App{
 	{"local-code", "Rist", "Development", "Work with a local AI coding agent in the terminal.", "Project", "", ""},
 	{"stubshot", "Stubshot", "Development", "Generate repeatable placeholder images from the command line.", "Project", "", ""},
 	{"barcode", "Barcode", "Utilities", "Scan barcodes with a phone and send the results to a computer.", "Project", "", ""},
-	{"boss-fight", "Boss Kamp", "Games", "Turn household chores into cooperative boss battles.", "Project", "", ""},
+	{"boss-fight", "Boss Kamp", "Games", "Turn household chores into cooperative boss battles.", "Node web", "", ""},
 	{"mujaffa-remaster", "Mujaffa Remaster", "Games", "A Norwegian game remastered in Sindri.", "Project", "", ""},
 	{"fighting", "Fighting", "Games", "A small combat sandbox for Sindri.", "Project", "", ""},
 	{"low-tide-3d", "Low Tide", "Games", "Pilot the Wayfarer across a vanished sea in search of salvage.", "Project", "", ""},
@@ -64,7 +64,7 @@ var catalog = []App{
 	{"stillwater", "Stillwater", "Games", "Explore three fishing spots in a WebGPU game.", "Project", "", ""},
 	{"decay-knowledge", "Decay Knowledgebase", "Development", "Learn Sindri’s scripting language with guides and examples.", "Project", "", ""},
 	{"sindri-hewn", "Sindri: Hewn", "Creative", "Prepare game assets for Sindri projects.", "Project", "", ""},
-	{"skald", "Skald Classic", "Productivity", "Explore the earlier Markdown desktop workspace.", "Project", "", ""},
+	{"skald", "Skald Classic", "Productivity", "Explore the earlier Markdown desktop workspace.", "Electron", "", ""},
 	{"sindri-engine-old", "Sindri Engine Classic", "Development", "Explore the earlier version of the Rust game engine.", "Project", "", ""},
 }
 
@@ -174,7 +174,12 @@ func (a App) build(src, out string, t tools, r report) error {
 			cmd = exec.Command("cmd.exe", append([]string{"/d", "/c", path}, s.args[1:]...)...)
 		}
 		cmd.Dir = filepath.Join(src, s.dir)
-		cmd.Env = append(t.environ(), "CARGO_TARGET_DIR="+filepath.Join(src, "target"), "GIT_TERMINAL_PROMPT=0")
+		cmd.Env = append(t.environ(), "CARGO_TARGET_DIR="+filepath.Join(src, "target"), "GIT_TERMINAL_PROMPT=0",
+			// npm 11 skips dependency install scripts unless approved. Builds
+			// have always run them (Electron downloads its runtime in one).
+			"npm_config_dangerously_allow_all_scripts=true",
+			// sharp otherwise compiles itself against a system libvips.
+			"SHARP_IGNORE_GLOBAL_LIBVIPS=1")
 		if a.Kind == "Electron" && os.Getenv("ELECTRON_GET_USE_PROXY") == "" && os.Getenv("HTTPS_PROXY") != "" {
 			cmd.Env = append(cmd.Env, "ELECTRON_GET_USE_PROXY=1", "GLOBAL_AGENT_HTTPS_PROXY="+os.Getenv("HTTPS_PROXY"), "GLOBAL_AGENT_HTTP_PROXY="+os.Getenv("HTTP_PROXY"))
 		}

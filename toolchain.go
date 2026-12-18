@@ -30,7 +30,7 @@ type toolchain struct {
 type pinned struct{ url, sha256 string }
 
 const (
-	nodeVersion   = "26.15.1"
+	nodeVersion   = "24.24.0"
 	bunVersion    = "1.4.5"
 	rustupVersion = "1.29.4"
 )
@@ -51,12 +51,12 @@ func rustupFile(triple, sum string) pinned {
 
 var toolchains = []toolchain{
 	{"node", "Node.js " + nodeVersion + " with npm", "nodejs.org", []string{"node", "npm"}, map[string]pinned{
-		"linux/amd64":   nodeFile("linux-x64", "tar.gz", "1866b4e5a0116e006cdffd40c32980429760613406df18fa5e8900efd0a662cd"),
-		"linux/arm64":   nodeFile("linux-arm64", "tar.gz", "445cbe20f8dd106dabd470c81bcb0f7758684dac81dc2b68dffcb8af6de927b5"),
-		"darwin/amd64":  nodeFile("darwin-x64", "tar.gz", "e03baed9ebdf74d98987bff133984d3546458ace517fe6669c6e995ff0c61a32"),
-		"darwin/arm64":  nodeFile("darwin-arm64", "tar.gz", "61736b6519adcc3142aba5a7cffe0763cd750f96b58a27ea4c95f109d9fe6515"),
-		"windows/amd64": nodeFile("win-x64", "zip", "d2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37de1e"),
-		"windows/arm64": nodeFile("win-arm64", "zip", "41319cc1ed09ff2ec785fcc23343867d03e9479c5ebed3546a7fa50fb220729a"),
+		"linux/amd64":   nodeFile("linux-x64", "tar.gz", "dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937"),
+		"linux/arm64":   nodeFile("linux-arm64", "tar.gz", "b6f6681e3560e4d61ffbcd6686e25640624276f4b6b28015647bbeee0fb9a5a8"),
+		"darwin/amd64":  nodeFile("darwin-x64", "tar.gz", "584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272"),
+		"darwin/arm64":  nodeFile("darwin-arm64", "tar.gz", "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14"),
+		"windows/amd64": nodeFile("win-x64", "zip", "97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc"),
+		"windows/arm64": nodeFile("win-arm64", "zip", "e182bd1026a6811c5ef22d8380dcc0bbb78006f752ee911f830f9b418e0da22f"),
 	}},
 	// The x64 baseline builds run on CPUs without AVX2.
 	{"bun", "Bun " + bunVersion, "github.com/oven-sh/bun", []string{"bun"}, map[string]pinned{
@@ -81,6 +81,22 @@ var toolchains = []toolchain{
 func (t toolchain) file() (pinned, bool) {
 	f, ok := t.files[runtime.GOOS+"/"+runtime.GOARCH]
 	return f, ok
+}
+
+// stamp names the download a managed toolchain came from, so a newer pin replaces it.
+const stamp = ".vardir-source"
+
+// stale reports whether a managed copy of tc exists but came from another download.
+func (s Store) stale(tc toolchain) bool {
+	f, ok := tc.file()
+	if !ok {
+		return false
+	}
+	if _, err := os.Stat(s.toolchainDir(tc.id)); err != nil {
+		return false
+	}
+	data, _ := os.ReadFile(filepath.Join(s.toolchainDir(tc.id), stamp))
+	return string(data) != f.url
 }
 
 func (s Store) toolchainDir(id string) string {
@@ -240,6 +256,11 @@ func hintFor(osRelease string, missing []string) string {
 // system libraries that would still be missing afterwards.
 func (s Store) plan(a App) (setup []toolchain, missing []string) {
 	defer func() { missing = append(missing, missingLibraries(a)...) }()
+	for _, tc := range toolchains {
+		if s.stale(tc) && slices.ContainsFunc(tc.provides, func(t string) bool { return slices.Contains(a.tools(), t) }) {
+			setup = append(setup, tc)
+		}
+	}
 	for _, name := range s.tools().missing(a) {
 		i := slices.IndexFunc(toolchains, func(tc toolchain) bool { return slices.Contains(tc.provides, name) })
 		if i < 0 {
@@ -316,6 +337,9 @@ func (s Store) installToolchain(tc toolchain, r report) error {
 		err = rustup(archive.Name(), dest, r)
 	}
 	if err != nil {
+		return err
+	}
+	if err = os.WriteFile(filepath.Join(dest, stamp), []byte(f.url), 0600); err != nil {
 		return err
 	}
 	final := s.toolchainDir(tc.id)
