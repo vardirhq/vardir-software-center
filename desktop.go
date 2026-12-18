@@ -29,10 +29,10 @@ var appIcons = map[string]string{
 	"dream-pixel-editor":        "public/logo.png",
 }
 
-const (
-	systemDir = "/usr/local/lib/vardir"
-	marker    = "# Written by Vardir Software Center"
-)
+const marker = "# Written by Vardir Software Center"
+
+// systemDir holds root-owned copies of admin apps. A variable for tests.
+var systemDir = "/usr/local/lib/vardir"
 
 func (a App) admin() bool      { return adminApps[a.ID] && runtime.GOOS == "linux" }
 func (a App) integrated() bool { return runtime.GOOS == "linux" && a.supported() && !a.web() }
@@ -50,7 +50,7 @@ func xdgDir(env string, fallback ...string) string {
 
 // command is the name a command-line tool gets in ~/.local/bin.
 func (a App) command() string {
-	if a.Kind == "Node CLI" {
+	if a.node() {
 		return a.ID
 	}
 	return filepath.Base(a.Binary)
@@ -94,14 +94,18 @@ func (s Store) launchScript(a App, t tools) string {
 			b.WriteString("export ELECTRON_IS_DEV=0\n")
 		}
 		fmt.Fprintf(b, "exec %s . \"$@\"\n", shellQuote(entry))
-	case a.Kind == "Node CLI":
+	case a.node():
 		node, err := t.look("node")
 		if err != nil {
 			node = "node"
 		}
 		fmt.Fprintf(b, "exec %s %s \"$@\"\n", shellQuote(node), shellQuote(entry))
 	default:
-		fmt.Fprintf(b, "exec %s \"$@\"\n", shellQuote(entry))
+		b.WriteString("exec " + shellQuote(entry))
+		for _, arg := range a.args(s.path(a.ID)) {
+			b.WriteString(" " + shellQuote(arg))
+		}
+		b.WriteString(" \"$@\"\n")
 	}
 	return b.String()
 }
@@ -299,4 +303,69 @@ func (s Store) removeSystem(a App) error {
 		return pkexecError(err, out)
 	}
 	return nil
+}
+
+// The center installs itself for the user on Linux: a copy in ~/.local/bin and
+// an app menu entry. Self-update replaces that copy in place.
+func selfPath() string {
+	return filepath.Join(xdgDir("XDG_BIN_HOME", ".local", "bin"), binaryName)
+}
+func selfDesktopFile() string {
+	return filepath.Join(xdgDir("XDG_DATA_HOME", ".local", "share"), "applications", "vardir-software-center.desktop")
+}
+
+func runningExe() (string, error) {
+	exe, err := os.Executable()
+	if err == nil {
+		exe, err = filepath.EvalSymlinks(exe)
+	}
+	return exe, err
+}
+
+// selfInstalled reports whether this process runs from the installed copy.
+func selfInstalled() bool {
+	exe, err := runningExe()
+	return err == nil && runtime.GOOS == "linux" && exe == selfPath()
+}
+
+// installSelf copies the running center to selfPath and adds it to the app
+// menu. Repeating it refreshes the entry and icon.
+func installSelf(root string) error {
+	if runtime.GOOS != "linux" {
+		return errors.New("adding the Software Center to the app menu is supported on Linux")
+	}
+	exe, err := runningExe()
+	if err != nil {
+		return err
+	}
+	dst := selfPath()
+	if exe != dst {
+		if err = os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+			return err
+		}
+		in, err := os.Open(exe)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		tmp := dst + ".vardir-tmp"
+		os.Remove(tmp)
+		if err = writeBinary(in, tmp); err != nil {
+			os.Remove(tmp)
+			return err
+		}
+		if err = os.Rename(tmp, dst); err != nil {
+			return err
+		}
+	}
+	icon, err := assets.ReadFile("ui/icon.svg")
+	if err != nil {
+		return err
+	}
+	iconPath := filepath.Join(root, "icon.svg")
+	if err = os.WriteFile(iconPath, icon, 0644); err != nil {
+		return err
+	}
+	entry := fmt.Sprintf("[Desktop Entry]\n%s\nType=Application\nName=Vardir Software Center\nComment=Install and update Vardir apps\nExec=%s\nIcon=%s\nTerminal=false\nCategories=System;PackageManager;\nKeywords=vardir;apps;install;\n", marker, desktopQuote(dst), iconPath)
+	return writeOwned(selfDesktopFile(), entry, 0644)
 }

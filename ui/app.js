@@ -53,6 +53,7 @@ let apps = [],
   root = "",
   version = "",
   settings = {},
+  selfInstalled = false,
   center = null,
   busy = false,
   checking = false,
@@ -313,7 +314,7 @@ function details(a) {
   const missing = a.Missing?.length
     ? "Missing — " + a.Missing.join(", ")
     : "";
-  const command = a.Kind === "Node CLI" ? "node " : "";
+  const command = a.Kind === "Node CLI" || a.Kind === "pnpm CLI" ? "node " : "";
   const setup = setupNote(a);
   const extra =
     a.Kind === "Tauri"
@@ -379,6 +380,7 @@ async function refresh() {
   root = data.root;
   version = data.version;
   settings = data.settings;
+  selfInstalled = data.selfInstalled;
   $("version").textContent = "Vardir Software Center · " + version;
   job = data.job;
   busy = job.Running;
@@ -635,7 +637,13 @@ document.addEventListener("click", async (event) => {
           platform(system) +
           "</p><p>Installations are managed for this user only.</p><code>" +
           escapeText(root) +
-          '</code><p>Updates follow each project’s default branch on GitHub. Build tools and app dependencies are separate downloads.</p><p>Quitting also stops local web apps.</p><div class="row">' +
+          '</code><p>Updates follow each project’s default branch on GitHub. Build tools and app dependencies are separate downloads.</p><p>Quitting also stops local web apps.</p>' +
+          (system !== "linux"
+            ? ""
+            : selfInstalled
+              ? "<p>In your app menu as Vardir Software Center.</p>"
+              : '<p>Running from a downloaded copy. Add it to your app menu to open it without a terminal. This copies it to ~/.local/bin.</p><div class="row"><button class="secondary" id="installself">Add to app menu</button></div>') +
+          '<div class="row">' +
           (version === "dev"
             ? "<p>Development build. Pull and rebuild the source to update it.</p>"
             : '<label class="check"><input type="checkbox" id="autocheck"' +
@@ -646,6 +654,15 @@ document.addEventListener("click", async (event) => {
             : '<button class="primary" id="selfcheck">Check for updates</button>') +
           '<button class="secondary" id="quit">Quit Software Center</button></div>',
       );
+    if (button.id === "installself") {
+      button.disabled = true;
+      await api("installself");
+      selfInstalled = true;
+      dialog.close();
+      note(
+        "Added Vardir Software Center to your app menu. Open it from there next time.",
+      );
+    }
     if (button.id === "selfcheck") {
       if (busy) throw Error("Wait for the current operation to finish.");
       await checkCenter(false);

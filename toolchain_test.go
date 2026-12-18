@@ -87,6 +87,12 @@ func TestManagedToolsFirst(t *testing.T) {
 	for _, n := range names {
 		os.WriteFile(filepath.Join(bin, n), []byte("x"), 0700)
 	}
+	// Without a stamp naming the pinned download, the copy is replaced.
+	if setup, _ := s.plan(app); len(setup) != 1 || !s.stale(setup[0]) {
+		t.Fatal("unstamped copy not replaced", setup)
+	}
+	f, _ := toolchains[0].file()
+	os.WriteFile(filepath.Join(s.toolchainDir("node"), stamp), []byte(f.url), 0600)
 	tl := s.tools()
 	if got, err := tl.look("npm"); err != nil || filepath.Dir(got) != bin {
 		t.Fatal(got, err)

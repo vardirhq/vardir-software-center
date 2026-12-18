@@ -26,6 +26,8 @@ func TestIntegrate(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "share"))
 	t.Setenv("XDG_BIN_HOME", filepath.Join(home, "bin"))
+	defer func(dir string) { systemDir = dir }(systemDir)
+	systemDir = filepath.Join(home, "system") // never the real root-owned copies
 	s := Store(filepath.Join(t.TempDir(), "it's a library"))
 	for _, id := range []string{"kist", "lytt", "minimal-linux-disk-cloner"} {
 		a := findApp(t, id)
@@ -77,5 +79,32 @@ func TestIntegrate(t *testing.T) {
 func TestDesktopQuote(t *testing.T) {
 	if got := desktopQuote(`/a b/"x"/$y/50%`); got != `"/a b/\\"x\\"/\\$y/50%%"` {
 		t.Fatal(got)
+	}
+}
+
+func TestInstallSelf(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux only")
+	}
+	home := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "share"))
+	t.Setenv("XDG_BIN_HOME", filepath.Join(home, "bin"))
+	root := t.TempDir()
+	if selfInstalled() {
+		t.Fatal("test binary counted as installed")
+	}
+	for range 2 { // repeating refreshes the installation
+		if err := installSelf(root); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exe, _ := runningExe()
+	want, _ := fileSum(exe)
+	if got, err := fileSum(selfPath()); err != nil || got != want {
+		t.Fatal("copy differs", err)
+	}
+	entry, err := os.ReadFile(selfDesktopFile())
+	if err != nil || !strings.Contains(string(entry), "Exec="+desktopQuote(selfPath())+"\n") || !fileExists(filepath.Join(root, "icon.svg")) {
+		t.Fatal(string(entry), err)
 	}
 }

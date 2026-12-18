@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,7 +32,7 @@ func TestCatalog(t *testing.T) {
 		if !filepath.IsLocal(a.entry()) || a.entry() == "." {
 			t.Fatal(a.ID, a.entry())
 		}
-		if a.Kind != "Web" && len(a.steps()) == 0 {
+		if a.Kind != "Web" && a.Kind != "Python app" && len(a.steps()) == 0 {
 			t.Fatal("missing recipe", a.ID)
 		}
 	}
@@ -223,5 +224,64 @@ func TestLock(t *testing.T) {
 	defer first.Close()
 	if _, err := lock(file); err == nil {
 		t.Fatal("acquired duplicate lock")
+	}
+}
+
+func TestIncompatibleHidden(t *testing.T) {
+	c := testCenter(t)
+	apps := c.state().(map[string]any)["apps"].([]item)
+	shown := map[string]bool{}
+	for _, i := range apps {
+		shown[i.ID] = true
+	}
+	for _, a := range catalog {
+		if shown[a.ID] != a.compatible() {
+			t.Fatal(a.ID, a.Platform)
+		}
+	}
+	if shown["varde"] {
+		t.Fatal("Android app shown")
+	}
+}
+
+func TestRecipes(t *testing.T) {
+	ids := map[string]App{}
+	for _, a := range catalog {
+		ids[a.ID] = a
+	}
+	for id, r := range recipes {
+		a, ok := ids[id]
+		if !ok || a.Kind == "Project" {
+			t.Fatal("recipe for an app without a managed kind:", id)
+		}
+		for _, s := range r.steps {
+			if dir, cmd, ok := strings.Cut(s, ": "); !ok || dir == "" || cmd == "" || filepath.IsAbs(dir) {
+				t.Fatal(id, s)
+			}
+		}
+	}
+	// Every build tool is one the center can download, or a system command.
+	for _, a := range catalog {
+		for _, tool := range a.tools() {
+			provided := tool == "python3"
+			for _, tc := range toolchains {
+				provided = provided || slices.Contains(tc.provides, tool)
+			}
+			if !provided {
+				t.Fatal(a.ID, "needs", tool)
+			}
+		}
+	}
+}
+
+func TestCopyStep(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "daemon"), []byte("bin"), 0700)
+	if err := copyStep(dir, "daemon", "bin/daemon-{triple}", tools{}); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := os.ReadDir(filepath.Join(dir, "bin"))
+	if len(entries) != 1 || strings.Contains(entries[0].Name(), "{") || !strings.HasPrefix(entries[0].Name(), "daemon-") {
+		t.Fatal(entries)
 	}
 }
