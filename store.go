@@ -116,6 +116,9 @@ func (s Store) install(a App, sha string, log func(string)) error {
 		return err
 	}
 	defer os.RemoveAll(work)
+	if err = s.provide(a, log); err != nil {
+		return err
+	}
 	log("Downloading " + a.Name + " at " + sha[:8])
 	if err = fetch(a, sha, work, log); err != nil {
 		return err
@@ -124,7 +127,7 @@ func (s Store) install(a App, sha string, log func(string)) error {
 	if err = os.Mkdir(stage, 0700); err != nil {
 		return err
 	}
-	if err = a.build(filepath.Join(work, "src"), filepath.Join(stage, "app"), log); err != nil {
+	if err = a.build(filepath.Join(work, "src"), filepath.Join(stage, "app"), s.tools(), log); err != nil {
 		return err
 	}
 	log("Checking output and saving installation")

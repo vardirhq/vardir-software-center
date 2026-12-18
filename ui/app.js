@@ -253,6 +253,7 @@ function details(a) {
     ? "Missing from PATH — " + a.Missing.join(", ")
     : "";
   const command = a.Kind === "Node CLI" ? "node " : "";
+  const setup = setupNote(a);
   const extra =
     a.Kind === "Tauri"
       ? "Requires Tauri 2 development libraries for your system."
@@ -287,7 +288,7 @@ function details(a) {
     )
     .join(" · ");
   const tools = a.Supported
-    ? `<p>${a.Tools.length ? "Build tools · " + a.Tools.join(", ") : "Runs locally in your browser. No build tools needed."}</p>${missing ? '<p class="error">' + missing + "</p><p>" + links + "</p>" : ""}`
+    ? `<p>${a.Tools.length ? "Build tools · " + a.Tools.join(", ") : "Runs locally in your browser. No build tools needed."}</p>${setup}${missing ? '<p class="error">' + missing + "</p><p>" + links + "</p>" : ""}`
     : "<p>" +
       (a.Platform && a.Platform !== system
         ? "Designed for " + platform(a.Platform) + ". "
@@ -359,13 +360,26 @@ async function prepare(a) {
   a.Latest = sha;
   const verb = a.Installed ? "Update" : "Install";
   const steps = a.Steps?.length
-    ? `<p>This runs build scripts and dependencies with your user permissions. Only continue if you trust the source. Compilers and platform libraries may also be required.</p><pre>${a.Steps.map(escapeText).join("\n")}</pre>`
+    ? `<p>This runs build scripts and dependencies with your user permissions. Only continue if you trust the source. Compilers and platform libraries may also be required.</p><pre>${a.Steps.map(escapeText).join("\n")}</pre>${setupNote(a)}`
     : "<p>This downloads the web app into your local library. It runs in a separate browser tab.</p>";
   modal(
     verb + " " + a.Name + "?",
     `<p>Source · <a href="${project(a.ID)}/tree/${sha}" target="_blank" rel="noreferrer">vardirhq/${a.ID} @ ${sha.slice(0, 8)} ↗</a></p>${steps}
  ${a.Installed ? "<p>Close the app before updating. The previous version stays installed until the build succeeds.</p>" : ""}
  <div class="row"><button class="primary" data-confirm="${a.ID}" data-sha="${sha}">${a.Steps?.length ? "Build and " + verb.toLowerCase() : verb}</button><button class="secondary" data-close>Cancel</button></div>`,
+  );
+}
+// Build tools missing from PATH that the center downloads into its library.
+function setupNote(a) {
+  if (!a.Setup?.length) return "";
+  return (
+    "<p>Not found on PATH, so the center first downloads " +
+    a.Setup.map(escapeText).join(" and ") +
+    " into its library. This does not change your system or PATH." +
+    (a.Setup.some((s) => s.startsWith("Rust"))
+      ? " Rust needs about 1 GiB and a C linker."
+      : "") +
+    "</p>"
   );
 }
 const selfID = "software-center";

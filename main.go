@@ -48,6 +48,7 @@ type item struct {
 	Installed                *Receipt
 	Supported                bool
 	Tools, Missing, Steps    []string
+	Setup                    []string // toolchains downloaded before the build
 	Latest, Error, Path, Art string
 }
 type request struct{ Action, ID, SHA string }
@@ -55,7 +56,11 @@ type request struct{ Action, ID, SHA string }
 func (c *center) state() any {
 	var list []item
 	for _, a := range catalog {
-		i := item{App: a, Supported: a.supported(), Tools: a.tools(), Missing: a.missing(), Latest: c.heads[a.ID]}
+		setup, missing := c.store.plan(a)
+		i := item{App: a, Supported: a.supported(), Tools: a.tools(), Missing: missing, Latest: c.heads[a.ID]}
+		for _, tc := range setup {
+			i.Setup = append(i.Setup, tc.name+" from "+tc.site)
+		}
 		for _, s := range a.steps() {
 			i.Steps = append(i.Steps, strings.Join(s.args, " "))
 		}
@@ -200,7 +205,7 @@ func (c *center) action(q request) (any, error) {
 		if !commit.MatchString(q.SHA) || q.SHA != c.heads[a.ID] {
 			return nil, fmt.Errorf("check the latest revision before installing")
 		}
-		if missing := a.missing(); len(missing) > 0 {
+		if _, missing := c.store.plan(a); len(missing) > 0 {
 			return nil, fmt.Errorf("missing tools: %s", strings.Join(missing, ", "))
 		}
 		if _, err := c.store.installed(a.ID); err != nil {

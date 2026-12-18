@@ -85,15 +85,6 @@ func (a App) tools() []string {
 	}
 	return []string{}
 }
-func (a App) missing() []string {
-	var missing []string
-	for _, t := range a.tools() {
-		if _, err := exec.LookPath(t); err != nil {
-			missing = append(missing, t)
-		}
-	}
-	return missing
-}
 func exe(name string) string {
 	if runtime.GOOS == "windows" {
 		return name + ".exe"
@@ -157,7 +148,7 @@ func (a App) steps() []step {
 	return steps
 }
 
-func (a App) build(src, out string, log func(string)) error {
+func (a App) build(src, out string, t tools, log func(string)) error {
 	// Electron is a devDependency even though its runtime is required after pruning.
 	runtimeDir := filepath.Join(src, "node_modules", "electron", "dist")
 	saved := filepath.Join(filepath.Dir(src), "electron-runtime")
@@ -169,13 +160,17 @@ func (a App) build(src, out string, log func(string)) error {
 			}
 		}
 		log("Running " + strings.Join(s.args, " "))
-		cmd := exec.Command(s.args[0], s.args[1:]...)
-		if runtime.GOOS == "windows" && s.args[0] == "npm" {
+		path, err := t.look(s.args[0])
+		if err != nil {
+			return err
+		}
+		cmd := exec.Command(path, s.args[1:]...)
+		if runtime.GOOS == "windows" && strings.HasSuffix(strings.ToLower(path), ".cmd") {
 			// All arguments are constants in steps(), never repository or UI input.
-			cmd = exec.Command("cmd.exe", append([]string{"/d", "/c", "npm.cmd"}, s.args[1:]...)...)
+			cmd = exec.Command("cmd.exe", append([]string{"/d", "/c", path}, s.args[1:]...)...)
 		}
 		cmd.Dir = filepath.Join(src, s.dir)
-		cmd.Env = append(os.Environ(), "CARGO_TARGET_DIR="+filepath.Join(src, "target"), "GIT_TERMINAL_PROMPT=0")
+		cmd.Env = append(t.environ(), "CARGO_TARGET_DIR="+filepath.Join(src, "target"), "GIT_TERMINAL_PROMPT=0")
 		if a.Kind == "Electron" && os.Getenv("ELECTRON_GET_USE_PROXY") == "" && os.Getenv("HTTPS_PROXY") != "" {
 			cmd.Env = append(cmd.Env, "ELECTRON_GET_USE_PROXY=1", "GLOBAL_AGENT_HTTPS_PROXY="+os.Getenv("HTTPS_PROXY"), "GLOBAL_AGENT_HTTP_PROXY="+os.Getenv("HTTP_PROXY"))
 		}

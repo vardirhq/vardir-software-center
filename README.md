@@ -35,7 +35,7 @@ The update replaces the copy you launched, so its folder must be writable by you
 
 ## Manage apps
 
-- **Discover** works offline. Press `/` to search. Select **Supported here** for managed apps on the current OS, or **Ready to install** to also check for build tools on PATH. This check cannot verify compiler versions or every native development library.
+- **Discover** works offline. Press `/` to search. Select **Supported here** for managed apps on the current OS, or **Ready to install** to also check for build tools on PATH or ones the center can download. This check cannot verify compiler versions or every native development library.
 - **Install** resolves the current default-branch commit from the project's public GitHub repository. Review the linked revision and commands, then confirm. GitHub releases are optional. The 22 managed projects use source archives. The remaining 28 projects have descriptions and repository links, including Android apps and projects with special deployment steps.
 - **Installed** opens desktop and web apps. For command-line tools, **Usage** shows the executable path. No shell profile or system PATH is changed.
 - **Updates** compares managed revisions with GitHub on demand. A different revision is offered for review, including after a branch rewrite. A default-branch commit can be unstable. Close the app before updating or removing it.
@@ -52,6 +52,8 @@ The catalog is bundled with the center. To add an app, define its repository ID,
 | Tauri | Rust, Node.js and npm, plus [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) including WebKitGTK on Linux |
 | Electron and npm projects | Recent Node.js and npm. Native modules can require Python and C++ tools |
 | Edda | Bun |
+
+If Node.js and npm, Bun, or Cargo and rustc are not on PATH, the center downloads them into its own library before the first build that needs them: Node.js 26 with npm from nodejs.org, Bun from its GitHub releases, or the Rust stable toolchain via rustup from rust-lang.org. Install confirms first. Versions and SHA-256 hashes are built into the center, and a download that does not match is refused. These copies are used only for builds, come first on the build's PATH, and are never added to your shell or system. A partial install, such as Node.js without npm, gets a complete managed copy. Compilers, linkers, Python, WebKitGTK and other system libraries are not installed. The official Node.js and Bun builds need glibc on Linux. Delete the `.toolchains` folder in the library to remove them.
 
 **Build scripts and their dependencies run with your account's permissions, without a sandbox.** Review source before installing. The downloader uses HTTPS, validates the archive's declared commit against the approved SHA, rejects unsafe paths and symlinks, and caps source archives at 512 MiB compressed and 2 GiB extracted. These checks do not authenticate a publisher signature. Builds can use substantially more disk space and bandwidth than the center. GitHub's unauthenticated API limits apply.
 
