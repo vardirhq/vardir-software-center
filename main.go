@@ -25,8 +25,11 @@ import (
 var assets embed.FS
 
 type job struct {
-	ID, Status, Error string
-	Running           bool
+	ID, Name, Status, Error string
+	Detail                  string // latest output or download progress
+	Step, Total             int    // phases done; Total is 0 when unknown
+	Started                 int64  // Unix milliseconds
+	Running                 bool
 }
 type center struct {
 	mu          sync.Mutex
@@ -79,19 +82,29 @@ func (c *center) state() any {
 	return map[string]any{"apps": list, "platform": runtime.GOOS, "arch": runtime.GOARCH, "job": c.job, "root": c.store, "version": version, "settings": c.store.settings()}
 }
 func (c *center) run(a App, sha string) {
-	err := c.store.install(a, sha, func(status string) {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		c.job.Status = status
+	err := c.store.install(a, sha, report{
+		phase: func(status string) {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.job.Step++
+			c.job.Status, c.job.Detail = status, ""
+		},
+		detail: func(text string) {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.job.Detail = text
+		},
 	})
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.job.Running = false
+	c.job.Detail = ""
 	if err != nil {
 		c.job.Error = err.Error()
 		c.job.Status = "Install failed"
 		return
 	}
+	c.job.Step = c.job.Total
 	c.job.Status = a.Name + " installed"
 }
 
@@ -174,7 +187,7 @@ func (c *center) action(q request) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		c.job = job{ID: selfID, Running: true, Status: "Preparing update"}
+		c.job = job{ID: selfID, Name: "Software Center " + r.Version, Running: true, Status: "Preparing update", Started: time.Now().UnixMilli()}
 		go c.selfUpdate(r, path, bundle)
 		return c.job, nil
 	}
@@ -212,7 +225,7 @@ func (c *center) action(q request) (any, error) {
 			return nil, err
 		}
 		c.closeWeb(a.ID)
-		c.job = job{ID: a.ID, Running: true, Status: "Preparing"}
+		c.job = job{ID: a.ID, Name: a.Name, Running: true, Status: "Preparing", Total: c.store.phases(a), Started: time.Now().UnixMilli()}
 		go c.run(a, q.SHA)
 		return c.job, nil
 	case "remove":

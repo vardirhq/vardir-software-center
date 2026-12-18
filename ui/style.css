@@ -596,6 +596,146 @@ pre {
   height: 3px;
   animation: bar 1.6s infinite alternate;
 }
+#notice.progress {
+  justify-content: flex-start;
+  gap: 16px;
+  padding: 16px 20px 20px;
+}
+#notice.done {
+  background: #1c2a24;
+}
+.progress .thumb {
+  flex: none;
+  width: 48px;
+  height: 48px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #262935;
+  display: grid;
+  place-items: center;
+}
+.progress .thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.progress .thumb:has(img[src="mark.svg"]) {
+  background: var(--paper);
+}
+.progress .thumb img[src="mark.svg"] {
+  width: 32px;
+  height: 32px;
+  object-fit: contain;
+}
+.progress .thumb .letter {
+  width: 100%;
+  font-size: 19px;
+  letter-spacing: -1px;
+}
+.progress .thumb .mock {
+  display: none;
+}
+.progress .text {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+.progress .line {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 16px;
+}
+.progress strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 650;
+  font-size: 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.progress strong svg {
+  color: #6fd39a;
+  flex: none;
+}
+.progress .meta {
+  font: 12px Mono;
+  color: #b4b6c6;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.progress .phase {
+  color: #d3d4de;
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.progress .detail {
+  font: 12px Mono;
+  color: #8d90a2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.progress .actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.progress .ghost {
+  border: 1px solid #ffffff40;
+  border-radius: 8px;
+  padding: 6px 13px;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.progress .ghost:hover {
+  background: #ffffff14;
+}
+.track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 4px;
+  background: #ffffff17;
+}
+.track .fill {
+  height: 100%;
+  background: #9e9cff;
+  transition: width 0.4s;
+}
+.track .current {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  background: #9e9cff;
+  animation: pulse 1.1s ease-in-out infinite alternate;
+}
+#notice.done .fill {
+  background: #6fd39a;
+}
+@keyframes pulse {
+  from {
+    opacity: 0.2;
+  }
+  to {
+    opacity: 0.75;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .track .current,
+  .loader {
+    animation: none;
+    opacity: 0.5;
+  }
+}
 @keyframes bar {
   from {
     left: 0;

@@ -178,20 +178,20 @@ func (s Store) plan(a App) (setup []toolchain, missing []string) {
 	return setup, missing
 }
 
-func (s Store) provide(a App, log func(string)) error {
+func (s Store) provide(a App, r report) error {
 	setup, missing := s.plan(a)
 	if len(missing) > 0 {
 		return fmt.Errorf("missing tools: %s", strings.Join(missing, ", "))
 	}
 	for _, tc := range setup {
-		if err := s.installToolchain(tc, log); err != nil {
+		if err := s.installToolchain(tc, r); err != nil {
 			return fmt.Errorf("could not set up %s: %w", tc.name, err)
 		}
 	}
 	return nil
 }
 
-func (s Store) installToolchain(tc toolchain, log func(string)) error {
+func (s Store) installToolchain(tc toolchain, r report) error {
 	f, ok := tc.file()
 	if !ok {
 		return fmt.Errorf("no download for %s/%s", runtime.GOOS, runtime.GOARCH)
@@ -205,7 +205,7 @@ func (s Store) installToolchain(tc toolchain, log func(string)) error {
 		return err
 	}
 	defer os.RemoveAll(work)
-	log("Downloading " + tc.name + " from " + tc.site)
+	r.phase("Downloading " + tc.name + " from " + tc.site)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 	archive, err := os.CreateTemp(work, "download-")
@@ -214,7 +214,7 @@ func (s Store) installToolchain(tc toolchain, log func(string)) error {
 	}
 	defer archive.Close()
 	sum := sha256.New()
-	n, err := get(ctx, f.url, 256<<20, io.MultiWriter(archive, sum))
+	n, err := get(ctx, f.url, 256<<20, io.MultiWriter(archive, sum, &counter{detail: r.detail}))
 	if err != nil {
 		return err
 	}
@@ -222,7 +222,7 @@ func (s Store) installToolchain(tc toolchain, log func(string)) error {
 		return fmt.Errorf("%s does not match its pinned SHA-256", f.url)
 	}
 	dest := filepath.Join(work, tc.id)
-	log("Setting up " + tc.name)
+	r.phase("Setting up " + tc.name)
 	switch {
 	case strings.HasSuffix(f.url, ".tar.gz"):
 		err = untarTree(archive, strings.TrimSuffix(filepath.Base(f.url), ".tar.gz")+"/", dest)
@@ -236,7 +236,7 @@ func (s Store) installToolchain(tc toolchain, log func(string)) error {
 		}
 	default: // rustup-init
 		archive.Close()
-		err = rustup(archive.Name(), dest, log)
+		err = rustup(archive.Name(), dest, r)
 	}
 	if err != nil {
 		return err
@@ -271,7 +271,7 @@ func (s Store) installToolchain(tc toolchain, log func(string)) error {
 	return nil
 }
 
-func rustup(init, dest string, log func(string)) error {
+func rustup(init, dest string, r report) error {
 	// rustup picks its behaviour from the name it was started as.
 	named := filepath.Join(filepath.Dir(init), exe("rustup-init"))
 	if err := os.Rename(init, named); err != nil {
@@ -281,12 +281,12 @@ func rustup(init, dest string, log func(string)) error {
 	if err := os.Chmod(init, 0700); err != nil {
 		return err
 	}
-	log("Installing the Rust stable toolchain")
+	r.phase("Installing the Rust stable toolchain")
 	cmd := exec.Command(init, "-y", "--no-modify-path", "--profile", "minimal", "--default-toolchain", "stable")
 	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(v string) bool {
 		return strings.HasPrefix(v, "RUSTUP_") || strings.HasPrefix(v, "CARGO_HOME=")
 	}), "RUSTUP_HOME="+filepath.Join(dest, "rustup"), "CARGO_HOME="+filepath.Join(dest, "cargo"))
-	tail := &buildLog{}
+	tail := &buildLog{line: r.detail}
 	cmd.Stdout, cmd.Stderr = tail, tail
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("rustup-init failed (%w)\n%s", err, tail.data)

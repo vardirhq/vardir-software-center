@@ -37,6 +37,21 @@ func download(ctx context.Context, url string) (io.ReadCloser, error) {
 	return res.Body, nil
 }
 
+// counter reports download progress about once per MiB.
+type counter struct {
+	n, shown int64
+	detail   func(string)
+}
+
+func (c *counter) Write(p []byte) (int, error) {
+	c.n += int64(len(p))
+	if c.n-c.shown >= 1<<20 {
+		c.shown = c.n
+		c.detail(fmt.Sprintf("%.1f MiB downloaded", float64(c.n)/(1<<20)))
+	}
+	return len(p), nil
+}
+
 func latest(id string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -68,7 +83,7 @@ func latest(id string) (string, error) {
 	return "", fmt.Errorf("invalid commit response for %s", id)
 }
 
-func fetch(a App, sha, work string, log func(string)) error {
+func fetch(a App, sha, work string, r report) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	stream, err := download(ctx, "https://codeload.github.com/vardirhq/"+a.ID+"/zip/"+sha)
@@ -82,14 +97,14 @@ func fetch(a App, sha, work string, log func(string)) error {
 	}
 	defer file.Close()
 	const limit = 512 << 20
-	n, err := io.Copy(file, io.LimitReader(stream, limit+1))
+	n, err := io.Copy(io.MultiWriter(file, &counter{detail: r.detail}), io.LimitReader(stream, limit+1))
 	if err != nil {
 		return err
 	}
 	if n > limit {
 		return fmt.Errorf("source exceeds 512 MiB")
 	}
-	log(fmt.Sprintf("Unpacking %.1f MiB", float64(n)/(1<<20)))
+	r.phase(fmt.Sprintf("Unpacking %.1f MiB of source", float64(n)/(1<<20)))
 	z, err := zip.NewReader(file, n)
 	if err != nil {
 		return err

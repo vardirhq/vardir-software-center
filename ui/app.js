@@ -11,6 +11,7 @@ const icons = {
   download: "M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",
   open: "M6 18 18 6M7 6h11v11",
   close: "M6 6l12 12M6 18 18 6",
+  check: "M5 12.5l4.5 4.5L19 7",
   prev: "M15 6l-6 6 6 6",
   next: "M9 6l6 6-6 6",
   search: "M17 17l4 4M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0",
@@ -229,6 +230,57 @@ function note(text = "", error = false, extra = "") {
         icon("close") +
         "</button>");
 }
+const clock = (ms) => {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+};
+// The banner for an install or update job: what, which step, how long, and
+// the latest line of output while it runs.
+function progress(j) {
+  const a = find(j.ID);
+  const name = j.Name || a?.Name || "Software Center";
+  const self = j.ID === selfID;
+  const done = !j.Running && !j.Error;
+  const title = j.Running
+    ? (self ? "Updating " : a?.Installed ? "Updating " : "Installing ") + name
+    : j.Error
+      ? "Couldn’t " + (self ? "update " : "install ") + name
+      : j.Status;
+  const elapsed = j.Started ? clock(Date.now() - j.Started) : "";
+  const meta = j.Running
+    ? (j.Total ? "Step " + Math.max(j.Step, 1) + " of " + j.Total : "") +
+      (j.Total && elapsed ? " · " : "") +
+      elapsed
+    : done && elapsed
+      ? "Took " + elapsed
+      : "";
+  const phase = j.Error ? j.Error.split("\n")[0] : j.Running ? j.Status : "";
+  const finished = j.Running ? Math.max(j.Step - 1, 0) : j.Total;
+  const track = j.Error
+    ? ""
+    : j.Total
+      ? `<div class="track"><div class="fill" style="width:${(finished / j.Total) * 100}%"></div>${j.Running ? `<div class="current" style="left:${(finished / j.Total) * 100}%;width:${100 / j.Total}%"></div>` : ""}</div>`
+      : j.Running
+        ? '<div class="track"><div class="loader"></div></div>'
+        : "";
+  const actions = j.Running
+    ? ""
+    : (j.Error
+        ? '<button class="ghost" data-failure>Show error</button>'
+        : a && a.Installed
+          ? `<button class="ghost" data-launch="${a.ID}">${a.Kind.endsWith("CLI") ? "Usage" : "Open"}</button>`
+          : "") +
+      '<button aria-label="Dismiss" data-dismiss>' +
+      icon("close") +
+      "</button>";
+  const n = $("notice");
+  n.hidden = false;
+  n.className = "progress" + (j.Error ? " error" : done ? " done" : "");
+  n.innerHTML = `<div class="thumb">${self || !a ? '<img src="mark.svg" alt="">' : art(a)}</div>
+ <div class="text"><div class="line"><strong>${done ? icon("check") : ""}${escapeText(title)}</strong><span class="meta">${meta}</span></div>
+ ${phase ? `<div class="phase">${escapeText(phase)}</div>` : ""}${j.Running ? `<div class="detail">${escapeText(j.Detail || " ")}</div>` : ""}</div>
+ ${actions ? '<div class="actions">' + actions + "</div>" : ""}${track}`;
+}
 function modal(title, body) {
   dialog.innerHTML =
     '<button class="close" aria-label="Close" data-close>' +
@@ -387,7 +439,7 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 async function watch() {
   while (job.Running) {
     busy = true;
-    note(job.Status);
+    progress(job);
     await sleep(650);
     try {
       job = await api("job");
@@ -400,7 +452,7 @@ async function watch() {
   const finished = job;
   if (finished.ID === selfID && !finished.Error) return reconnect();
   await refresh();
-  note(finished.Status, !!finished.Error);
+  progress(finished);
   if (finished.Error) failure(Error(finished.Error));
 }
 async function reconnect() {
@@ -510,6 +562,7 @@ document.addEventListener("click", async (event) => {
     }
     if (d.close !== undefined) dialog.close();
     if (d.dismiss !== undefined) note();
+    if (d.failure !== undefined) failure(Error(job.Error));
     if (d.info) details(find(d.info));
     if (d.action) await prepare(find(d.action));
     if (d.launch) await launch(find(d.launch));
@@ -605,7 +658,7 @@ refresh()
     for (const category of [...new Set(apps.map((a) => a.Category))].sort())
       $("category").add(new Option(category, category));
     if (busy) watch().catch(failure);
-    else if (job.Error) note(job.Error, true);
+    else if (job.Error) progress(job);
     else if (
       settings.AutoCheck &&
       !(Date.now() - Date.parse(settings.LastCheck) < week)

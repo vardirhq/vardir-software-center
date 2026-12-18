@@ -165,7 +165,7 @@ func TestInstallUpdateFailureAndRemoval(t *testing.T) {
 			v, _ := c.action(request{Action: "job"})
 			j := v.(job)
 			if !j.Running {
-				if broken != (j.Error != "") {
+				if broken != (j.Error != "") || (!broken && (j.Total == 0 || j.Step != j.Total)) {
 					t.Fatal(j)
 				}
 				return
