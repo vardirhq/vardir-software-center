@@ -302,7 +302,7 @@ function failure(e) {
 function details(a) {
   const r = a.Installed;
   const missing = a.Missing?.length
-    ? "Missing from PATH — " + a.Missing.join(", ")
+    ? "Missing — " + a.Missing.join(", ")
     : "";
   const command = a.Kind === "Node CLI" ? "node " : "";
   const setup = setupNote(a);
@@ -328,6 +328,8 @@ function details(a) {
     cargo: "https://rustup.rs/",
     rustc: "https://rustup.rs/",
     bun: "https://bun.sh/",
+    "pkg-config": "https://v2.tauri.app/start/prerequisites/#linux",
+    "webkit2gtk-4.1": "https://v2.tauri.app/start/prerequisites/#linux",
   };
   const links = [...new Set((a.Missing || []).map((t) => guides[t]))]
     .map(
@@ -340,7 +342,7 @@ function details(a) {
     )
     .join(" · ");
   const tools = a.Supported
-    ? `<p>${a.Tools.length ? "Build tools · " + a.Tools.join(", ") : "Runs locally in your browser. No build tools needed."}</p>${setup}${missing ? '<p class="error">' + missing + "</p><p>" + links + "</p>" : ""}`
+    ? `<p>${a.Tools.length ? "Build tools · " + a.Tools.join(", ") : "Runs locally in your browser. No build tools needed."}</p>${setup}${missing ? '<p class="error">' + escapeText(missing) + "</p>" + (a.Hint ? "<p>Install it with your package manager, then reopen this:</p><pre>" + escapeText(a.Hint) + "</pre>" : "") + "<p>" + links + "</p>" : ""}`
     : "<p>" +
       (a.Platform && a.Platform !== system
         ? "Designed for " + platform(a.Platform) + ". "

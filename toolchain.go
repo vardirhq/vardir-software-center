@@ -160,9 +160,86 @@ func (t tools) missing(a App) []string {
 	return missing
 }
 
-// plan lists the toolchains to download before building a, and the tools that
-// would still be missing afterwards.
+// libraries are system development libraries a build links against, checked
+// with pkg-config. The center cannot install these: they need the system's
+// package manager and administrator rights.
+func (a App) libraries() []string {
+	if a.Kind == "Tauri" && runtime.GOOS == "linux" {
+		return []string{"webkit2gtk-4.1"}
+	}
+	return nil
+}
+
+func missingLibraries(a App) []string {
+	libs := a.libraries()
+	if len(libs) == 0 {
+		return nil
+	}
+	if _, err := exec.LookPath("pkg-config"); err != nil {
+		return []string{"pkg-config"}
+	}
+	var missing []string
+	for _, lib := range libs {
+		if exec.Command("pkg-config", "--exists", lib).Run() != nil {
+			missing = append(missing, lib)
+		}
+	}
+	return missing
+}
+
+// packages maps what missingLibraries reports to package names per distribution family.
+var packages = map[string]map[string]string{
+	"arch":   {"webkit2gtk-4.1": "webkit2gtk-4.1", "pkg-config": "pkgconf"},
+	"debian": {"webkit2gtk-4.1": "libwebkit2gtk-4.1-dev", "pkg-config": "pkg-config"},
+	"fedora": {"webkit2gtk-4.1": "webkit2gtk4.1-devel", "pkg-config": "pkgconf-pkg-config"},
+}
+var installers = map[string]string{
+	"arch":   "sudo pacman -S --needed ",
+	"debian": "sudo apt install ",
+	"fedora": "sudo dnf install ",
+}
+
+// installHint is the package manager command for the missing system
+// libraries, or "" on systems it does not recognise.
+func installHint(missing []string) string {
+	data, _ := os.ReadFile("/etc/os-release")
+	return hintFor(string(data), missing)
+}
+
+func hintFor(osRelease string, missing []string) string {
+	if len(missing) == 0 {
+		return ""
+	}
+	var ids []string
+	for _, line := range strings.Split(osRelease, "\n") {
+		if v, ok := strings.CutPrefix(line, "ID="); ok {
+			ids = append(ids, strings.Fields(strings.Trim(v, `"'`))...)
+		} else if v, ok := strings.CutPrefix(line, "ID_LIKE="); ok {
+			ids = append(ids, strings.Fields(strings.Trim(v, `"'`))...)
+		}
+	}
+	for _, id := range ids {
+		family := map[string]string{"arch": "arch", "debian": "debian", "ubuntu": "debian", "fedora": "fedora", "rhel": "fedora"}[id]
+		if family == "" {
+			continue
+		}
+		var names []string
+		for _, m := range missing {
+			if p, ok := packages[family][m]; ok {
+				names = append(names, p)
+			}
+		}
+		if len(names) == len(missing) {
+			return installers[family] + strings.Join(names, " ")
+		}
+	}
+	return ""
+}
+
+// plan lists the toolchains to download before building a, and the tools and
+// system libraries that would still be missing afterwards.
 func (s Store) plan(a App) (setup []toolchain, missing []string) {
+	defer func() { missing = append(missing, missingLibraries(a)...) }()
 	for _, name := range s.tools().missing(a) {
 		i := slices.IndexFunc(toolchains, func(tc toolchain) bool { return slices.Contains(tc.provides, name) })
 		if i < 0 {
@@ -181,7 +258,7 @@ func (s Store) plan(a App) (setup []toolchain, missing []string) {
 func (s Store) provide(a App, r report) error {
 	setup, missing := s.plan(a)
 	if len(missing) > 0 {
-		return fmt.Errorf("missing tools: %s", strings.Join(missing, ", "))
+		return fmt.Errorf("missing requirements: %s", strings.Join(missing, ", "))
 	}
 	for _, tc := range setup {
 		if err := s.installToolchain(tc, r); err != nil {

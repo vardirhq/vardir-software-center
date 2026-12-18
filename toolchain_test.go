@@ -110,3 +110,19 @@ func TestToolchainPins(t *testing.T) {
 		}
 	}
 }
+
+func TestInstallHint(t *testing.T) {
+	for release, want := range map[string]string{
+		"ID=cachyos\nID_LIKE=arch\n":                     "sudo pacman -S --needed webkit2gtk-4.1",
+		"ID=ubuntu\nID_LIKE=debian\n":                    "sudo apt install libwebkit2gtk-4.1-dev",
+		"ID=\"rocky\"\nID_LIKE=\"rhel centos fedora\"\n": "sudo dnf install webkit2gtk4.1-devel",
+		"ID=nixos\n": "",
+	} {
+		if got := hintFor(release, []string{"webkit2gtk-4.1"}); got != want {
+			t.Errorf("%q: got %q, want %q", release, got, want)
+		}
+	}
+	if got := hintFor("ID=arch\n", []string{"pkg-config"}); got != "sudo pacman -S --needed pkgconf" {
+		t.Error(got)
+	}
+}

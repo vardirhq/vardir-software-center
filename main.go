@@ -52,6 +52,7 @@ type item struct {
 	Supported                bool
 	Tools, Missing, Steps    []string
 	Setup                    []string // toolchains downloaded before the build
+	Hint                     string   // command that installs missing system libraries
 	Latest, Error, Path, Art string
 }
 type request struct{ Action, ID, SHA string }
@@ -61,6 +62,9 @@ func (c *center) state() any {
 	for _, a := range catalog {
 		setup, missing := c.store.plan(a)
 		i := item{App: a, Supported: a.supported(), Tools: a.tools(), Missing: missing, Latest: c.heads[a.ID]}
+		if libs := missingLibraries(a); len(libs) > 0 {
+			i.Hint = installHint(libs)
+		}
 		for _, tc := range setup {
 			i.Setup = append(i.Setup, tc.name+" from "+tc.site)
 		}
@@ -219,7 +223,7 @@ func (c *center) action(q request) (any, error) {
 			return nil, fmt.Errorf("check the latest revision before installing")
 		}
 		if _, missing := c.store.plan(a); len(missing) > 0 {
-			return nil, fmt.Errorf("missing tools: %s", strings.Join(missing, ", "))
+			return nil, fmt.Errorf("missing requirements: %s", strings.Join(missing, ", "))
 		}
 		if _, err := c.store.installed(a.ID); err != nil {
 			return nil, err
