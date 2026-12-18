@@ -96,10 +96,10 @@ func sourceZip(t *testing.T, sha, name string, mode os.FileMode) []byte {
 	return b.Bytes()
 }
 func TestUnsafeArchives(t *testing.T) {
-	for _, name := range []string{"other/index.html", "app/../escape", "app//absolute", "app/a/../../outside", "app/c:drive", "app/..\\escape", "app/link"} {
+	for _, name := range []string{"other/index.html", "app/../escape", "app//absolute", "app/a/../../outside", "app/c:drive", "app/..\\escape", "app/pipe"} {
 		mode := os.FileMode(0644)
-		if name == "app/link" {
-			mode |= os.ModeSymlink
+		if name == "app/pipe" {
+			mode |= os.ModeNamedPipe
 		}
 		data := sourceZip(t, "", name, mode)
 		z, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
@@ -109,6 +109,21 @@ func TestUnsafeArchives(t *testing.T) {
 		if err = extract(z.File, "app/", filepath.Join(t.TempDir(), "src")); err == nil {
 			t.Fatal(name)
 		}
+	}
+}
+
+func TestArchiveLinksSkipped(t *testing.T) {
+	data := sourceZip(t, "", "app/link", 0777|os.ModeSymlink)
+	z, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "src")
+	if err = extract(z.File, "app/", dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Lstat(filepath.Join(dir, "link")); !os.IsNotExist(err) {
+		t.Fatal("link was created", err)
 	}
 }
 

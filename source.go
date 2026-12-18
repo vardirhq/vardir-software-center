@@ -120,7 +120,9 @@ func extract(files []*zip.File, prefix, dir string) error {
 		if err != nil || rel == "." {
 			return fmt.Errorf("invalid archive path %q", name)
 		}
-		if f.FileInfo().IsDir() {
+		// Links are never created. Repositories sometimes commit leftovers that
+		// point outside the tree, such as a packaging tool's downloaded sources.
+		if f.FileInfo().IsDir() || f.Mode()&os.ModeSymlink != 0 {
 			continue
 		}
 		if !f.Mode().IsRegular() {
